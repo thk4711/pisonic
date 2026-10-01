@@ -919,10 +919,11 @@ Keep these to avoid regressing the known-good image:
   The cache includes a hash of the associated SSID and is ignored on another
   WiFi network.
   An ACK refreshes the cache, a different lease replaces it, and an explicit NAK
-  removes it. DHCP silence leaves the cached configuration active by design;
-  this improves startup and outage behavior but carries a duplicate-address risk
-  after a sufficiently long disconnection. Saving new WiFi credentials removes
-  the cache before reconnecting.
+  removes it. If DHCP does not confirm the optimistic lease within 20 seconds,
+  the cached address, route and DNS are removed and normal DHCP discovery keeps
+  running. This prevents a same-name WiFi network or stale lease from leaving the
+  appliance on the wrong subnet. Saving new WiFi credentials also removes the
+  cache before reconnecting.
 - **Only small positive kernel fragments are applied** for I2C, watchdog,
   Bluetooth, and USB Audio. No broad kernel trim is used: the image deliberately keeps
   the framebuffer/DRM console and other drivers so failed boots stay debuggable.

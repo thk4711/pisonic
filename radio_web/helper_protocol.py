@@ -37,6 +37,7 @@ SOCKET_PATH = os.environ.get("RADIO_HELPER_SOCKET", "/run/radio-helper.sock")
 #   shutdown       power the board off
 #   set_hostname   persist the device name (applied on reboot); arg: "name"
 #   set_time       persist timezone / NTP server; args: "timezone","ntp_server"
+#   scan_wifi      run a bounded read-only scan and return sanitized SSID metadata
 #   set_wifi       write wpa_supplicant.conf + static-IP and try with rollback;
 #                  args: ssid, psk, country, ip_address, ip_prefix, ip_gateway,
 #                  ip_dns
@@ -60,6 +61,7 @@ ACTION_IDS: Tuple[str, ...] = (
     "shutdown",
     "set_hostname",
     "set_time",
+    "scan_wifi",
     "set_wifi",
     "wifi_confirm",
     "wifi_rollback",

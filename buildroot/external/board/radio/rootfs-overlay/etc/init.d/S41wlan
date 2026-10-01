@@ -8,16 +8,19 @@
 #   3. apply last known DHCP lease immediately, if available
 #   4. start udhcpc in the background, requesting the cached IP
 #
-# DHCP remains authoritative: /etc/udhcpc-wlan.script replaces the optimistic
-# address if the DHCP server confirms a different lease and refreshes the cache.
+# DHCP remains authoritative: /etc/udhcpc-wlan.script confirms or replaces the
+# optimistic address. Unconfirmed cached state is removed after a bounded delay.
 
 IFACE=wlan0
 WPA_CONF=/etc/wpa_supplicant.conf
 WPA_PID=/run/wpa_supplicant.${IFACE}.pid
 UDHCPC_PID=/run/udhcpc.${IFACE}.pid
 UDHCPC_SCRIPT=/etc/udhcpc-wlan.script
-LEASE_LOCK=/run/wlan-lease.lock
-CACHE=/data/network-cache/wlan-last-lease.env
+LEASE_LOCK="${RADIO_WLAN_LEASE_LOCK:-/run/wlan-lease.lock}"
+CACHE="${RADIO_WLAN_LEASE_CACHE:-/data/network-cache/wlan-last-lease.env}"
+LEASE_PENDING="${RADIO_WLAN_LEASE_PENDING:-/run/wlan-lease-pending}"
+RESOLV_CONF="${RADIO_RESOLV_CONF:-/etc/resolv.conf}"
+LEASE_CONFIRM_SECONDS="${S41WLAN_LEASE_CONFIRM_SECONDS:-20}"
 WIFI_COUNTRY_FILE=/etc/radio/wifi-country
 # Optional static-IP config written by provision-from-boot (from pisonic-config.txt
 # ip_* keys) or by the web UI's privileged helper. When present, S41wlan applies
@@ -207,13 +210,43 @@ apply_cached_lease() {
 	fi
 
 	if [ -n "${DNS:-}" ]; then
-		: > /etc/resolv.conf
-		[ -n "${DOMAIN:-}" ] && echo "search $DOMAIN # $IFACE" >> /etc/resolv.conf
+		: > "$RESOLV_CONF"
+		[ -n "${DOMAIN:-}" ] && echo "search $DOMAIN # $IFACE" >> "$RESOLV_CONF"
 		for d in $DNS; do
-			echo "nameserver $d # $IFACE" >> /etc/resolv.conf
+			echo "nameserver $d # $IFACE" >> "$RESOLV_CONF"
 		done
 	fi
 	return 0
+}
+
+clear_wlan_resolver() {
+	[ -e "$RESOLV_CONF" ] || return 0
+	tmp="${RESOLV_CONF}.tmp.$$"
+	grep -vE "# ${IFACE}\$" "$RESOLV_CONF" > "$tmp" 2>/dev/null || true
+	cat "$tmp" > "$RESOLV_CONF"
+	rm -f "$tmp"
+}
+
+lease_timeout() {
+	token=$1
+	sleep "$LEASE_CONFIRM_SECONDS"
+	exec 9> "$LEASE_LOCK" || return 1
+	flock 9 || return 1
+	[ -f "$LEASE_PENDING" ] || return 0
+	[ "$(cat "$LEASE_PENDING" 2>/dev/null)" = "$token" ] || return 0
+	log "cached DHCP lease was not confirmed within ${LEASE_CONFIRM_SECONDS}s; removing it"
+	ip -4 addr flush dev "$IFACE" scope global >> "$LOG" 2>&1 || true
+	ip route del default dev "$IFACE" >> "$LOG" 2>&1 || true
+	clear_wlan_resolver
+	rm -f "$CACHE" "$LEASE_PENDING"
+}
+
+arm_lease_timeout() {
+	token="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || true)"
+	[ -n "$token" ] || token="$$:$(date +%s 2>/dev/null || echo 0)"
+	printf '%s\n' "$token" > "$LEASE_PENDING"
+	chmod 0600 "$LEASE_PENDING"
+	"$0" lease-timeout "$token" &
 }
 
 cached_ip_arg() {
@@ -321,7 +354,11 @@ start_wifi() {
 		log "static IP applied; skipping DHCP"
 		return 0
 	fi
-	apply_cached_lease || log "no usable cached lease; DHCP will obtain a fresh address"
+	if apply_cached_lease; then
+		arm_lease_timeout
+	else
+		log "no usable cached lease; DHCP will obtain a fresh address"
+	fi
 	start_dhcp
 	return 0
 }
@@ -345,6 +382,7 @@ stop_wifi() {
 	# configuration. A subsequent start cannot then be overwritten by old state.
 	exec 9> "$LEASE_LOCK"
 	flock 9
+	rm -f "$LEASE_PENDING"
 	ip -4 addr flush dev "$IFACE" scope global >> "$LOG" 2>&1 || true
 	ip link set "$IFACE" down >> "$LOG" 2>&1 || true
 	exec 9>&-
@@ -363,6 +401,10 @@ case "$1" in
 		stop_wifi
 		start_wifi &
 		echo "Restarting WiFi: OK"
+		;;
+	lease-timeout)
+		[ -n "${2:-}" ] || exit 1
+		lease_timeout "$2"
 		;;
 	*)
 		echo "Usage: $0 {start|stop|restart}"

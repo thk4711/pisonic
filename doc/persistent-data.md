@@ -62,7 +62,7 @@ change network settings only through the privileged helper's fixed operation.
 
 | Canonical path | Lifetime and purpose |
 | --- | --- |
-| `/data/network-cache/wlan-last-lease.env` | Root-only last confirmed DHCP address, prefix, broadcast address, gateway, DNS configuration and associated-SSID hash. `S41wlan` applies it immediately after association with the same network while `udhcpc` validates and renews the lease. An explicit NAK deletes it. |
+| `/data/network-cache/wlan-last-lease.env` | Root-only last confirmed DHCP address, prefix, broadcast address, gateway, DNS configuration and associated-SSID hash. `S41wlan` applies it immediately after association with the same network while `udhcpc` validates and renews the lease. An explicit NAK or a 20-second confirmation timeout deletes it. |
 
 `/data/network-cache` uses mode `0700` and the lease file uses mode `0600`.
 It survives normal reboot, firmware update and A/B rollback, but is regenerable

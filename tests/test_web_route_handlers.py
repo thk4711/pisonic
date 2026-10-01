@@ -213,6 +213,44 @@ class TestNetworkRouteBranches:
         status, _c, _b, _h = routes.resolve(req)
         assert status == 403
 
+    def test_scan_renders_visible_networks(self, monkeypatch, tmp_path):
+        networks = [
+            {
+                "ssid": 'Cafe & "Music"',
+                "signal_dbm": -42.5,
+                "security": "secured",
+                "frequency_mhz": 5180,
+            }
+        ]
+        monkeypatch.setattr(
+            actions,
+            "query_wifi_scan",
+            lambda: (True, "Found 1 WiFi network.", {"networks": networks}),
+        )
+        req = _ctx(monkeypatch, tmp_path, "POST", "/network", form={"op": "scan"})
+
+        status, _content_type, body, _headers = routes.resolve(req)
+
+        assert status == 200
+        assert "Found 1 WiFi network." in body
+        assert '<select name="scanned_ssid">' in body
+        assert '<option value="Cafe &amp; &quot;Music&quot;">' in body
+        assert "Cafe &amp; &quot;Music&quot; — -42.5 dBm · secured · 5 GHz" in body
+        assert "Other or hidden network name (SSID)" in body
+
+    def test_scan_failure_renders_error(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(
+            actions,
+            "query_wifi_scan",
+            lambda: (False, "WiFi scan failed.", {}),
+        )
+        req = _ctx(monkeypatch, tmp_path, "POST", "/network", form={"op": "scan"})
+
+        status, _content_type, body, _headers = routes.resolve(req)
+
+        assert status == 200
+        assert "WiFi scan failed." in body
+
     def test_confirm_success_redirects(self, monkeypatch, tmp_path):
         _stub_action(monkeypatch, (True, "ok"))
         req = _ctx(monkeypatch, tmp_path, "POST", "/network", form={"op": "confirm"})
@@ -241,6 +279,31 @@ class TestNetworkRouteBranches:
         status, _c, body, _h = routes.resolve(req)
         assert status == 200
         assert "WiFi updated." in body
+
+    def test_apply_prefers_selected_visible_network(self, monkeypatch, tmp_path):
+        called = {}
+
+        def run_action(action_id, **kwargs):
+            called["action_id"] = action_id
+            called["kwargs"] = kwargs
+            return True, "WiFi updated."
+
+        monkeypatch.setattr(actions, "run_action", run_action)
+        form = {
+            "op": "apply",
+            "scanned_ssid": "Selected Net",
+            "ssid": "Current Net",
+            "psk": "password1",
+            "ip_mode": "dhcp",
+        }
+        req = _ctx(monkeypatch, tmp_path, "POST", "/network", form=form)
+
+        status, _content_type, body, _headers = routes.resolve(req)
+
+        assert status == 200
+        assert "WiFi updated." in body
+        assert called["action_id"] == "set_wifi"
+        assert called["kwargs"]["ssid"] == "Selected Net"
 
     def test_apply_invalid_form_rerenders_error(self, monkeypatch, tmp_path):
         form = {"op": "apply", "ssid": "", "psk": "password1", "ip_mode": "dhcp"}

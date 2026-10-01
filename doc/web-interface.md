@@ -306,7 +306,9 @@ settings** to confirm (or **Revert now** to go back immediately). The SD card
 `pisonic-config.txt` remains the recovery route.
 
 - **SSID** and **password** (WPA2-personal, 8–63 characters) and an optional
-  two-letter **country code**.
+  two-letter **country code**. Use **Scan for networks** to list nearby visible
+  SSIDs by signal strength, or enter a hidden network name manually. Scanning is
+  read-only but can briefly affect WiFi traffic.
 - **Automatic (DHCP)** or **Static IP** — with IP address, CIDR prefix,
   gateway, and optional DNS servers.
 

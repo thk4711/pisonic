@@ -40,6 +40,7 @@ from . import (
     firmware_slots,
     helper_protocol,
     network_apply,
+    network_scan,
     persistent_config,
     validators,
 )
@@ -289,6 +290,12 @@ def _set_time(args: Dict[str, Any]) -> Tuple[bool, str]:
 # (auto-rollback watcher). The helper only forwards the (already-validated) args.
 
 
+def _scan_wifi(args: Dict[str, Any]) -> OperationResult:
+    if args:
+        return False, "WiFi scanning does not accept arguments."
+    return network_scan.scan()
+
+
 def _set_wifi(args: Dict[str, Any]) -> Tuple[bool, str]:
     config = {
         key: str(args.get(key, ""))
@@ -404,6 +411,7 @@ _OPERATIONS: Dict[str, Callable[[Dict[str, Any]], OperationResult]] = {
     "shutdown": _shutdown,
     "set_hostname": _set_hostname,
     "set_time": _set_time,
+    "scan_wifi": _scan_wifi,
     "set_wifi": _set_wifi,
     "wifi_confirm": _wifi_confirm,
     "wifi_rollback": _wifi_rollback,

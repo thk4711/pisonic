@@ -78,6 +78,17 @@ def query_firmware_status() -> Tuple[bool, str, Dict[str, Any]]:
         return False, "Firmware status is unavailable.", {}
 
 
+def query_wifi_scan() -> Tuple[bool, str, Dict[str, Any]]:
+    """Return sanitized visible-network metadata from the helper."""
+    request = helper_protocol.encode_request("scan_wifi", {})
+    try:
+        raw = _exchange_raw(request, timeout=_CONNECT_TIMEOUT_SECONDS)
+        return helper_protocol.decode_data_response(raw)
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        logger.error("query_wifi_scan: helper query failed: %s", exc)
+        return False, "WiFi scanning is unavailable.", {}
+
+
 def _exchange(request: bytes, *, timeout: float = _CONNECT_TIMEOUT_SECONDS) -> Tuple[bool, str]:
     """Send one framed request over the unix socket and read one response."""
     raw = _exchange_raw(request, timeout=timeout)

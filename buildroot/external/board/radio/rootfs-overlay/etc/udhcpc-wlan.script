@@ -2,13 +2,14 @@
 # shellcheck disable=SC2154 # Lease fields are supplied in udhcpc's environment.
 # udhcpc event script for wlan0 with lease caching.
 # It keeps DHCP authoritative, but persists the last good lease so S41wlan can
-# optimistically apply it early on the next boot.
+# apply it early on the next boot within a bounded confirmation window.
 
 CACHE="${RADIO_WLAN_LEASE_CACHE:-/data/network-cache/wlan-last-lease.env}"
 RESOLV_CONF="${RADIO_RESOLV_CONF:-/etc/resolv.conf}"
 LOG="${S41WLAN_LOG:-/tmp/S41wlan.log}"
 WPA_IFACE="${interface:-wlan0}"
 LEASE_LOCK="${RADIO_WLAN_LEASE_LOCK:-/run/wlan-lease.lock}"
+LEASE_PENDING="${RADIO_WLAN_LEASE_PENDING:-/run/wlan-lease-pending}"
 
 # S41wlan takes the same lock while stopping the old client and flushing its
 # address, preventing a late renewal hook from reinstalling stale state.
@@ -135,7 +136,7 @@ clear_rejected_lease() {
 		cat "$tmp" > "$RESOLV_CONF"
 		rm -f "$tmp"
 	fi
-	rm -f "$CACHE" "${CACHE}.tmp.$$"
+	rm -f "$CACHE" "${CACHE}.tmp.$$" "$LEASE_PENDING"
 }
 
 configure_lease() {
@@ -153,6 +154,9 @@ configure_lease() {
 			return 1
 		}
 	fi
+	# Any valid DHCP ACK makes the live lease authoritative and cancels the
+	# bounded optimistic-cache timeout before it can flush this configuration.
+	rm -f "$LEASE_PENDING"
 	safe_broadcast=""
 	[ -z "$broadcast" ] || ! valid_ipv4 "$broadcast" || safe_broadcast=$broadcast
 	safe_router="$(safe_ipv4_list "$router")"
@@ -222,9 +226,9 @@ case "$1" in
 		configure_lease "$1"
 		;;
 	deconfig)
-		# Deliberately do not wipe an optimistic cached lease on transient DHCP
-		# startup failure. DHCP bound/renew will replace it once the server answers.
-		log "DHCP deconfig ignored; keeping any optimistic cached address"
+		# The S41wlan confirmation timer removes an unconfirmed optimistic lease.
+		# Do not race it here during udhcpc's normal initial deconfig event.
+		log "DHCP deconfig ignored; bounded optimistic lease timer remains active"
 		;;
 	leasefail)
 		log "DHCP $1"

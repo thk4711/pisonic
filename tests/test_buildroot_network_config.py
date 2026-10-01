@@ -53,14 +53,19 @@ def test_wifi_startup_logs_progress_and_uses_bounded_polling():
 
 def test_cached_lease_is_applied_before_resident_dhcp_starts():
     script = WLAN_INIT.read_text(encoding="utf-8")
-    assert "CACHE=/data/network-cache/wlan-last-lease.env" in script
-    assert script.index("apply_cached_lease ||") < script.index("start_dhcp\n")
+    assert 'CACHE="${RADIO_WLAN_LEASE_CACHE:-/data/network-cache/wlan-last-lease.env}"' in script
+    startup = script[script.index("start_wifi()") :]
+    assert startup.index("if apply_cached_lease; then") < startup.index("arm_lease_timeout")
+    assert startup.index("arm_lease_timeout") < startup.index("start_dhcp\n")
     dhcp_args = next(
         line.strip() for line in script.splitlines() if line.strip().startswith('args="')
     )
     assert dhcp_args == 'args="-i $IFACE -b -p $UDHCPC_PID -s $UDHCPC_SCRIPT -a"'
     assert "-q" not in dhcp_args
     assert '-r "$req_ip"' in script
+    assert 'LEASE_CONFIRM_SECONDS="${S41WLAN_LEASE_CONFIRM_SECONDS:-20}"' in script
+    assert "arm_lease_timeout" in script
+    assert '"$0" lease-timeout "$token" &' in script
 
 
 def test_dhcp_hook_refreshes_cache_and_clears_explicitly_rejected_lease():
@@ -70,10 +75,11 @@ def test_dhcp_hook_refreshes_cache_and_clears_explicitly_rejected_lease():
     assert 'cmp -s "$cache_tmp" "$CACHE"' in script
     assert "SSID_HASH=" in script
     assert "deconfig)" in script
-    assert "DHCP deconfig ignored; keeping any optimistic cached address" in script
+    assert "DHCP deconfig ignored; bounded optimistic lease timer remains active" in script
     assert "nak)" in script
     assert "clear_rejected_lease" in script
     assert 'rm -f "$CACHE"' in script
+    assert 'rm -f "$LEASE_PENDING"' in script
     assert "flock 9 || exit 1" in script
 
 
@@ -108,6 +114,7 @@ def test_dhcp_hook_writes_sanitized_cache_and_removes_it_on_nak(tmp_path):
     flock_command.chmod(0o755)
 
     cache = tmp_path / "network-cache" / "wlan-last-lease.env"
+    pending = tmp_path / "wlan-lease-pending"
     resolv = tmp_path / "resolv.conf"
     resolv.write_text("nameserver 9.9.9.9 # eth0\n", encoding="ascii")
     env = os.environ.copy()
@@ -116,6 +123,7 @@ def test_dhcp_hook_writes_sanitized_cache_and_removes_it_on_nak(tmp_path):
             "PATH": f"{commands}:{env['PATH']}",
             "IP_LOG": str(ip_log),
             "RADIO_WLAN_LEASE_CACHE": str(cache),
+            "RADIO_WLAN_LEASE_PENDING": str(pending),
             "RADIO_RESOLV_CONF": str(resolv),
             "RADIO_WLAN_LEASE_LOCK": str(tmp_path / "wlan-lease.lock"),
             "S41WLAN_LOG": str(tmp_path / "wlan.log"),
@@ -129,7 +137,9 @@ def test_dhcp_hook_writes_sanitized_cache_and_removes_it_on_nak(tmp_path):
         }
     )
 
+    pending.write_text("old-generation\n", encoding="ascii")
     subprocess.run(["sh", str(DHCP_SCRIPT), "bound"], env=env, check=True)
+    assert not pending.exists()
     assert cache.read_text(encoding="ascii") == (
         "IP='192.0.2.20'\n"
         "SUBNET='255.255.255.254'\n"
@@ -147,8 +157,10 @@ def test_dhcp_hook_writes_sanitized_cache_and_removes_it_on_nak(tmp_path):
     subprocess.run(["sh", str(DHCP_SCRIPT), "renew"], env=env, check=True)
     assert ip_log.read_text(encoding="ascii").count("addr flush dev wlan0 scope global") == 1
 
+    pending.write_text("rejected-generation\n", encoding="ascii")
     subprocess.run(["sh", str(DHCP_SCRIPT), "nak"], env=env, check=True)
     assert not cache.exists()
+    assert not pending.exists()
     assert resolv.read_text(encoding="ascii") == "nameserver 9.9.9.9 # eth0\n"
     assert ip_log.read_text(encoding="ascii").count("addr flush dev wlan0 scope global") == 2
 
@@ -157,6 +169,75 @@ def test_dhcp_hook_writes_sanitized_cache_and_removes_it_on_nak(tmp_path):
     subprocess.run(["sh", str(DHCP_SCRIPT), "bound"], env=env, check=True)
     assert not cache.exists()
     assert ip_log.read_text(encoding="ascii").count("addr flush dev wlan0 scope global") == 3
+
+
+def test_unconfirmed_cached_lease_timeout_clears_stale_network_state(tmp_path):
+    commands = tmp_path / "commands"
+    commands.mkdir()
+    ip_log = tmp_path / "ip.log"
+    for name in ("ip", "flock"):
+        command = commands / name
+        command.write_text(
+            "#!/bin/sh\n"
+            + ('printf "%s\\n" "$*" >> "$IP_LOG"\n' if name == "ip" else "")
+            + "exit 0\n",
+            encoding="ascii",
+        )
+        command.chmod(0o755)
+    cache = tmp_path / "wlan-last-lease.env"
+    cache.write_text("IP='192.0.2.20'\n", encoding="ascii")
+    pending = tmp_path / "wlan-lease-pending"
+    pending.write_text("generation-1\n", encoding="ascii")
+    resolv = tmp_path / "resolv.conf"
+    resolv.write_text(
+        "nameserver 192.0.2.53 # wlan0\nnameserver 9.9.9.9 # eth0\n",
+        encoding="ascii",
+    )
+    env = os.environ.copy()
+    env.update(
+        {
+            "PATH": f"{commands}:{env['PATH']}",
+            "IP_LOG": str(ip_log),
+            "RADIO_WLAN_LEASE_CACHE": str(cache),
+            "RADIO_WLAN_LEASE_PENDING": str(pending),
+            "RADIO_WLAN_LEASE_LOCK": str(tmp_path / "wlan-lease.lock"),
+            "RADIO_RESOLV_CONF": str(resolv),
+            "S41WLAN_LEASE_CONFIRM_SECONDS": "0",
+            "S41WLAN_LOG": str(tmp_path / "wlan.log"),
+        }
+    )
+
+    subprocess.run(["sh", str(WLAN_INIT), "lease-timeout", "generation-1"], env=env, check=True)
+
+    assert not cache.exists()
+    assert not pending.exists()
+    assert resolv.read_text(encoding="ascii") == "nameserver 9.9.9.9 # eth0\n"
+    assert ip_log.read_text(encoding="ascii").splitlines() == [
+        "-4 addr flush dev wlan0 scope global",
+        "route del default dev wlan0",
+    ]
+
+
+def test_old_cached_lease_timeout_cannot_clear_newer_generation(tmp_path):
+    cache = tmp_path / "wlan-last-lease.env"
+    cache.write_text("IP='192.0.2.20'\n", encoding="ascii")
+    pending = tmp_path / "wlan-lease-pending"
+    pending.write_text("generation-2\n", encoding="ascii")
+    env = os.environ.copy()
+    env.update(
+        {
+            "RADIO_WLAN_LEASE_CACHE": str(cache),
+            "RADIO_WLAN_LEASE_PENDING": str(pending),
+            "RADIO_WLAN_LEASE_LOCK": str(tmp_path / "wlan-lease.lock"),
+            "S41WLAN_LEASE_CONFIRM_SECONDS": "0",
+            "S41WLAN_LOG": str(tmp_path / "wlan.log"),
+        }
+    )
+
+    subprocess.run(["sh", str(WLAN_INIT), "lease-timeout", "generation-1"], env=env, check=True)
+
+    assert cache.exists()
+    assert pending.read_text(encoding="ascii") == "generation-2\n"
 
 
 def test_network_cache_is_private_and_invalidated_by_boot_provisioning():

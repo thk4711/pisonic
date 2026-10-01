@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **WiFi network scanning.** The authenticated Network page can scan for nearby
+  visible SSIDs in an explicit selector while retaining manual network-name
+  entry for hidden networks.
+
+### Fixed
+- **Cached DHCP leases no longer remain active indefinitely without server
+  confirmation.** An optimistic address, route and DNS configuration is removed
+  after 20 seconds without a DHCP ACK, preventing stale state from blocking a
+  network with the same SSID but a different subnet.
+
 ## [0.4.1] - 2026-09-25
 
 ### Added

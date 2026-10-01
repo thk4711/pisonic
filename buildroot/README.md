@@ -244,8 +244,8 @@ buildroot/
 > After association, the last DHCP address, route and DNS configuration from
 > `/data/network-cache` are applied while a resident `udhcpc` validates and
 > renews the lease. An explicit DHCP NAK removes the optimistic configuration;
-> silence leaves it active so the appliance can remain usable during a DHCP
-> outage. A
+> if DHCP does not confirm it within 20 seconds, the cached address, route and
+> DNS are removed while normal DHCP discovery continues. A
 > single DHCP client ships (BusyBox `udhcpc`; the unused `dhcpcd` package was
 > removed). Only small positive kernel fragments are applied for I2C, watchdog,
 > Bluetooth, and USB Audio (no broad kernel trim is used), and `gpu_mem` is kept

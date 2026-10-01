@@ -1,6 +1,6 @@
 """Web route handlers for adc network."""
 
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from . import (
     actions,
@@ -96,6 +96,7 @@ def _network_page_response(
     message: Optional[str] = None,
     error: Optional[str] = None,
     status: int = 200,
+    scanned_networks: Optional[List[Dict[str, Any]]] = None,
 ) -> Response:
     assert req.session is not None
     page = templates.network_page(
@@ -104,6 +105,7 @@ def _network_page_response(
         form=form,
         message=message,
         error=error,
+        scanned_networks=scanned_networks,
     )
     return status, _HTML, page, []
 
@@ -120,6 +122,15 @@ def _network_post(req: Request) -> Response:
     if not auth.check_csrf(req.session, req.form.get("csrf_token")):
         return 403, _HTML, templates.forbidden(), []
     op = req.form.get("op", "")
+
+    if op == "scan":
+        ok, detail, data = actions.query_wifi_scan()
+        networks = data.get("networks", [])
+        if not isinstance(networks, list):
+            networks = []
+        if ok:
+            return _network_page_response(req, message=detail, scanned_networks=networks)
+        return _network_page_response(req, error=detail)
 
     if op == "confirm":
         ok, detail = actions.run_action("wifi_confirm")
@@ -147,6 +158,9 @@ def _network_post(req: Request) -> Response:
                 "ip_dns",
             )
         }
+        selected_ssid = req.form.get("scanned_ssid", "").strip()
+        if selected_ssid:
+            submitted["ssid"] = selected_ssid
         try:
             cleaned = network_store.validate_wifi_form(submitted)
         except ValueError as exc:

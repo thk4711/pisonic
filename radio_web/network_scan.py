@@ -108,7 +108,7 @@ def scan() -> Tuple[bool, str, Dict[str, Any]]:
                 timeout=_SCAN_TIMEOUT_SECONDS,
                 check=False,
             )
-        except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        except FileNotFoundError, subprocess.TimeoutExpired, OSError:
             return False, "WiFi scan failed. Try again in a moment.", {}
         if cached.returncode != 0:
             return False, "WiFi scan failed. Try again in a moment.", {}

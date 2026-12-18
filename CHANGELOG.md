@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-18
+
+### Build provenance
+- Buildroot 2026.05.2 at `72d9d4fa636a371ef9eb99c92a735ce9f6d829d5`.
+- shairport-sync development source at
+  `78eb528bac5a8fd8cc4cfe5b5023cce43fb063a6`.
+- go-librespot v0.9.0 source archive SHA-256:
+  `9e4e1ab1871267ba5cace600a7b3025681b5177195ce9a246e5c91e63b021328`.
+
 - Extract ESP32 controller firmware, tooling, tests and CI into the standalone
   `pisonic-remote` repository. Pi remote APIs/rendering remain here, with local
   contracts under `doc/remote/`. Legacy generated builds are left untouched.

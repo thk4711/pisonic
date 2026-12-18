@@ -57,7 +57,7 @@ def test_repository_release_is_consistent():
     # it validates everything except the tag. The tag object-type/date is
     # covered by the check_tag unit tests below and by the dedicated
     # tag-triggered CI job.
-    assert checker.check_release_consistency(ROOT, validate_tag=False) == "0.4.1"
+    assert checker.check_release_consistency(ROOT, validate_tag=False) == "0.4.2"
 
 
 def test_validate_tag_flag_gates_the_git_tag_check(monkeypatch):
@@ -66,9 +66,9 @@ def test_validate_tag_flag_gates_the_git_tag_check(monkeypatch):
     # tooling and the tag-triggered job keep it enabled.
     calls = []
     monkeypatch.setattr(checker, "check_tag", lambda *args: calls.append(args))
-    assert checker.check_release_consistency(ROOT, validate_tag=False) == "0.4.1"
+    assert checker.check_release_consistency(ROOT, validate_tag=False) == "0.4.2"
     assert calls == []
-    assert checker.check_release_consistency(ROOT, validate_tag=True) == "0.4.1"
+    assert checker.check_release_consistency(ROOT, validate_tag=True) == "0.4.2"
     assert len(calls) == 1
 
 

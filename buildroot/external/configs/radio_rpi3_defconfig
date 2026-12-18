@@ -6,8 +6,9 @@
 # flow described in doc/buildroot.md. The older aarch64
 # radio_rpi3a_defconfig never produced a bootable image and is retired.
 #
-# RULE: never swap arch/toolchain/kernel-source out from under this proven base;
-# only ADD packages and point board hooks at board/radio/.
+# RULE: never swap architecture, toolchain or kernel-source family out from
+# under this proven base. Same-family security maintenance pins need renewed
+# hardware validation; keep the board configuration and hooks intact.
 
 # --- Proven 32-bit base (keep verbatim from raspberrypi3_defconfig) -----------
 # Architecture: BCM2837 / Cortex-A53 run in 32-bit mode.
@@ -22,7 +23,9 @@ BR2_ARM_FPU_NEON_VFPV4=y
 # from the config. Bleeding-edge is the SAME vendor + release (2025.08-1); it
 # only bumps gcc (14->15) and kernel headers (5.4->5.15). This is an in-family
 # compiler bump, NOT an arch/kernel-source swap — the CPU, RPi firmware and the
-# 6.12.61 kernel pin are untouched. See doc/buildroot.md ("Background and
+# kernel source family are unchanged. The 6.12 LTS maintenance pin is updated
+# for security fixes without changing the proven board configuration. See
+# doc/buildroot.md ("Background and
 # design decisions").
 BR2_TOOLCHAIN_EXTERNAL=y
 BR2_TOOLCHAIN_EXTERNAL_BOOTLIN=y
@@ -43,11 +46,11 @@ BR2_PACKAGE_OVERRIDE_FILE="$(BR2_EXTERNAL_RADIO_PATH)/board/radio/python-securit
 # audit of every selected package and custom source.
 # BR2_DOWNLOAD_FORCE_CHECK_HASHES is not set
 
-# Kernel: the exact Raspberry Pi Foundation kernel tarball the proven base
-# pins, with the stock RPi 32-bit "bcm2709" defconfig. Default image is zImage.
+# Kernel: Raspberry Pi Foundation 6.12.122 LTS maintenance tarball, retaining
+# the proven RPi 32-bit "bcm2709" defconfig. Default image is zImage.
 BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_CUSTOM_TARBALL=y
-BR2_LINUX_KERNEL_CUSTOM_TARBALL_LOCATION="$(call github,raspberrypi,linux,21b410140c47ffab5668399f6f143c7d7b935c8b)/linux-21b410140c47ffab5668399f6f143c7d7b935c8b.tar.gz"
+BR2_LINUX_KERNEL_CUSTOM_TARBALL_LOCATION="$(call github,raspberrypi,linux,fefecb86ee4660ce19924b2d36c61c8e5a9e883e)/linux-fefecb86ee4660ce19924b2d36c61c8e5a9e883e.tar.gz"
 BR2_LINUX_KERNEL_DEFCONFIG="bcm2709"
 BR2_LINUX_KERNEL_DTS_SUPPORT=y
 BR2_LINUX_KERNEL_INSTALL_TARGET=y

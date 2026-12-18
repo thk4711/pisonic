@@ -1,0 +1,4 @@
+# GitHub pcre2-10.50 release asset digest; license files checked from archive.
+sha256  7fab184d17d8f24f52deb4eb3782af7484541913cbc75295c5d292b1cf9e1a1d  pcre2-10.50.tar.bz2
+sha256  197d8a73ffee0d6b09adba2f9c677b5f5aede24edf89258a68e48248d010d811  LICENCE.md
+sha256  5f216505c0f6ea3273caec89e766eef93cdeb7bbb0c429f9360116d7c938feeb  deps/sljit/LICENSE

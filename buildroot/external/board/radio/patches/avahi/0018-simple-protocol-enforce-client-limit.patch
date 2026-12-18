@@ -1,0 +1,32 @@
+From: PiSonic maintainers
+Subject: [PATCH] simple-protocol: enforce the existing client limit
+
+Avahi 0.8 defines CLIENTS_MAX but accepts an unbounded number of local
+simple-protocol clients. Enforce that limit before allocating a Client.
+Close refused connections without per-request logging, so a local client
+cannot exhaust daemon descriptors/memory or amplify a refusal into logs.
+The existing client_free path releases slots, allowing subsequent clients.
+
+This is a minimal 0.8 backport of the global-client bounding approach
+discussed upstream; it does not add the proposed per-UID policy or change
+the public API.
+
+CVE: CVE-2025-59529
+Upstream: https://github.com/avahi/avahi/pull/808
+Upstream: https://github.com/avahi/avahi/pull/975
+
+diff --git a/avahi-daemon/simple-protocol.c b/avahi-daemon/simple-protocol.c
+--- a/avahi-daemon/simple-protocol.c
++++ b/avahi-daemon/simple-protocol.c
+@@ -444,8 +444,10 @@ static void server_work(AVAHI_GCC_UNUSED AvahiWatch *watch, int fd, AvahiWatchEvent
+         if ((cfd = accept(fd, NULL, NULL)) < 0)
+             avahi_log_error("accept(): %s", strerror(errno));
+-        else
++        else if (s->n_clients >= CLIENTS_MAX)
++            close(cfd);
++        else
+             client_new(s, cfd);
+     }
+ }
+ 
+ int simple_protocol_setup(const AvahiPoll *poll_api) {

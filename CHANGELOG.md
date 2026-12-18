@@ -29,6 +29,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   running, with bounded TERM-to-KILL escalation and crash backoff.
 
 ### Security
+- Select verified native maintenance releases: OpenSSL 3.6.5, PCRE2 10.50,
+  Expat 2.11.0, GLib 2.88.4 and FFmpeg 6.1.7; backport the GLib XML-state,
+  Avahi client-limit and three BusyBox AWK/ash fixes. Keep source/license hashes
+  and the stock Buildroot checkout intact.
+- Update the same Raspberry Pi 6.12 LTS kernel family to 6.12.122 without
+  changing the architecture, toolchain or board configuration. Correct its
+  numeric CPE version and retain both USB interface-name patches. Renewed
+  hardware and native/CVE release qualification remain required.
+- Preserve NumPy's authentic source distribution metadata during its Meson
+  target installation, fixing the missing-version failure without weakening
+  the target Python audit.
+- Keep native I²C diagnostic binaries but omit I²C-tools' unused legacy Python
+  smbus extension. The application uses the audited smbus2 package; no non-PyPI
+  audit exception is introduced.
 - Upgrade the development-only filelock dependency to 4.3.0 with regenerated
   hashes, fixing the lock acquisition, recovery and file-handling vulnerabilities
   reported by Dependabot. The appliance runtime dependencies are unchanged.

@@ -91,6 +91,72 @@ def test_target_inventory_includes_transitive_dependencies(tmp_path):
     assert audit.inventory(target)["typing-extensions"] == "4.15.0"
 
 
+@pytest.mark.parametrize("version", ["2.4.6", "2.4.0"])
+def test_numpy_meson_hook_preserves_authentic_metadata(tmp_path, version):
+    packages = {name: value for name, value in audit.REQUIRED.items() if name != "numpy"}
+    target = _target(tmp_path / "target", packages)
+    source = tmp_path / "numpy-source"
+    source.mkdir()
+    metadata = f"Metadata-Version: 2.1\nName: numpy\nVersion: {version}\nSummary: NumPy\n"
+    (source / "PKG-INFO").write_text(metadata)
+    installer = tmp_path / "install.py"
+    installer.write_text(
+        "import pathlib, shutil, sys\n"
+        "destination = pathlib.Path(sys.argv[-1])\n"
+        "destination.parent.mkdir(parents=True, exist_ok=True)\n"
+        "shutil.copyfile(sys.argv[-2], destination)\n"
+    )
+    makefile = tmp_path / "Makefile"
+    makefile.write_text(
+        f"include {BOARD}/python-security.mk\n"
+        f"TARGET_DIR = {target}\n"
+        "PYTHON3_VERSION_MAJOR = 3.14\n"
+        "PYTHON3_PATH = /staging/sysroot/usr/lib/python3.14\n"
+        f"INSTALL = {sys.executable} {installer}\n"
+        f"all: {source}/installed\n"
+        f"{source}/installed:\n\t$(PYTHON_NUMPY_INSTALL_METADATA)\n"
+    )
+    subprocess.run(["make", "-f", str(makefile)], check=True, capture_output=True, text=True)
+    installed = (
+        target / "usr/lib/python3.14/site-packages/numpy-2.4.6.dist-info/METADATA"
+    ).read_text()
+    assert installed == metadata
+    assert (
+        "PYTHON_NUMPY_POST_INSTALL_TARGET_HOOKS += PYTHON_NUMPY_INSTALL_METADATA"
+        in (BOARD / "python-security.mk").read_text()
+    )
+    if version == "2.4.6":
+        assert audit.inventory(target)["numpy"] == "2.4.6"
+    else:
+        with pytest.raises(ValueError, match="numpy==2.4.6"):
+            audit.inventory(target)
+
+
+def test_numpy_meson_hook_fails_without_source_metadata(tmp_path):
+    source = tmp_path / "numpy-source"
+    source.mkdir()
+    installer = tmp_path / "install.py"
+    installer.write_text(
+        "import pathlib, shutil, sys\n"
+        "destination = pathlib.Path(sys.argv[-1])\n"
+        "destination.parent.mkdir(parents=True, exist_ok=True)\n"
+        "shutil.copyfile(sys.argv[-2], destination)\n"
+    )
+    makefile = tmp_path / "Makefile"
+    makefile.write_text(
+        f"include {BOARD}/python-security.mk\n"
+        f"TARGET_DIR = {tmp_path}/target\n"
+        "PYTHON3_VERSION_MAJOR = 3.14\n"
+        "PYTHON3_PATH = /staging/sysroot/usr/lib/python3.14\n"
+        f"INSTALL = {sys.executable} {installer}\n"
+        f"all: {source}/installed\n"
+        f"{source}/installed:\n\t$(PYTHON_NUMPY_INSTALL_METADATA)\n"
+    )
+    result = subprocess.run(["make", "-f", str(makefile)], capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "PKG-INFO" in result.stderr
+
+
 def test_target_inventory_rejects_wrong_interpreter(tmp_path):
     with pytest.raises(ValueError, match="Python 3.14"):
         audit.inventory(tmp_path)

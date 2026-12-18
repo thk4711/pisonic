@@ -37,3 +37,15 @@ override HOST_PYTHON_IDNA_HASH_FILES = $(PYTHON_IDNA_HASH_FILES)
 # the same minor series using its non-yanked maintenance release.
 override PYTHON_NUMPY_VERSION = 2.4.6
 override PYTHON_NUMPY_SITE = https://files.pythonhosted.org/packages/d0/ad/fed0499ce6a338d2a03ebae59cd15093910c8875328855781952abf6c2fe
+
+# NumPy uses meson-package rather than python-package for the target. Meson
+# installs its modules but not wheel metadata, which the target audit requires.
+# Preserve the downloaded, hash-verified sdist metadata; never invent a version
+# or import the cross-built module to discover it.
+define PYTHON_NUMPY_INSTALL_METADATA
+	$(INSTALL) -D -m 0644 $(@D)/PKG-INFO \
+		$(TARGET_DIR)/usr/lib/python$(PYTHON3_VERSION_MAJOR)/site-packages/numpy-$(PYTHON_NUMPY_VERSION).dist-info/METADATA
+endef
+PYTHON_NUMPY_POST_INSTALL_TARGET_HOOKS += PYTHON_NUMPY_INSTALL_METADATA
+
+include $(dir $(lastword $(MAKEFILE_LIST)))native-security.mk

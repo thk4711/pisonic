@@ -8,6 +8,7 @@ Project documentation index.
 | [releasing.md](releasing.md) | **Release automation.** Cutting a release with `scripts/release.py`: options, per-step behavior, artifact naming, draft→publish flow, and troubleshooting. |
 | [development.md](development.md) | **Developer guide.** Virtualenv setup, the pytest suite and coverage, `ruff`, `mypy`, and CI. |
 | [dependency-security.md](dependency-security.md) | Python 3.14 policy, hashed dependency locks, Buildroot security backports, target inventory audits and native/CVE release review. |
+| [native-dependency-security.md](native-dependency-security.md) | Native maintenance pins, security backports, source hashes, NumPy metadata packaging and remaining release-validation requirements. |
 | [build-from-scratch.md](build-from-scratch.md) | Beginner walkthrough from a fresh download to a flashed A/B SD card and its matching update package. |
 | [buildroot.md](buildroot.md) | **Buildroot image reference.** Build, flash, service layout, logging, source pins, and design decisions. |
 | [persistent-data.md](persistent-data.md) | **Persistent-data reference.** The full `/data` inventory, image seeding, `p4` mounting, compatibility links, and update isolation. |

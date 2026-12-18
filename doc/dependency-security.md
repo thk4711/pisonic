@@ -14,7 +14,9 @@ release requirement.
 - A clean audit means no known issue in the consulted database, not a guarantee
   of vulnerability-free software. Do not dismiss all alerts as unused code.
 - Any exception requires a specific reachability assessment, a documented
-  mitigation, owner and review date. The default gates contain no ignore list.
+  mitigation, owner and review date. Python audits contain no ignore list. Native
+  backport accounting records only evidenced fixes; see
+  [native dependency security](native-dependency-security.md).
 
 ## Python sources and locks
 
@@ -48,7 +50,16 @@ Versioned package directories under
 `board/radio/patches/` provide verified archive/license hashes. Pillow includes
 the upstream Buildroot cross-compilation patch from commit
 `2b8e5fe2c7ace7b89d02d9d4203d716a1bf54ed8`; its AVIF option is corrected too.
-Other Python packages remain defined by the pinned Buildroot recipes.
+Other Python packages remain defined by the pinned Buildroot recipes. NumPy
+uses a Meson target recipe; its post-install hook preserves the hash-verified
+source distribution metadata so the target inventory can verify its version.
+
+The same early override file includes `native-security.mk`, which selects
+OpenSSL 3.6.5, PCRE2 10.50, Expat 2.11.0, GLib 2.88.4 and FFmpeg 6.1.7, with
+reviewed hashes and focused security backports. The Raspberry Pi kernel remains
+in the 6.12 LTS family, updated to the immutable 6.12.122 source commit. See
+[native dependency security](native-dependency-security.md) for patch provenance,
+already-fixed matches and the remaining release gates.
 
 Use a **clean output rebuild** when first adopting these backports. An
 incremental build can leave old metadata or packages behind; the target audit

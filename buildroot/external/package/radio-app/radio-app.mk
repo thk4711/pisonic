@@ -5,6 +5,8 @@
 # The app source lives in this repository (the BR2_EXTERNAL tree parent). We
 # install radio.py + lib/ + the *.conf files into /opt/pisonic
 # on the target, and drop the BusyBox init scripts.
+# Controller firmware lives in the separate pisonic-remote repository. Only the
+# explicit Pi application trees below are installed; ESP-IDF is not required.
 #
 ################################################################################
 

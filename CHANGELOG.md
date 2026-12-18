@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Extract ESP32 controller firmware, tooling, tests and CI into the standalone
+  `pisonic-remote` repository. Pi remote APIs/rendering remain here, with local
+  contracts under `doc/remote/`. Legacy generated builds are left untouched.
+
+
+### Reliability
+- Keep the restart supervisor outside the player process group, so freeze
+  recovery cannot kill the process responsible for restarting the appliance.
+- Detect missing startup heartbeats and stalled/dead metadata, ADC, display
+  and control workers; legitimate idle/standby waits remain healthy.
+- Use monotonic heartbeat ages, bounded tmpfs recovery logs, and pre-recovery
+  thread-stack capture. Player recovery leaves the separate web/helper services
+  running, with bounded TERM-to-KILL escalation and crash backoff.
+
 ### Security
 - Upgrade Pillow to 13.0.0 and Requests to 2.34.2; backport their verified
   Buildroot recipes plus urllib3 2.8.0, certifi 2026.10.23 and idna 3.20 without modifying
@@ -24,11 +38,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so stale target packages cannot pass the firmware security gate.
 
 ### Added
+- **ESP32 remote builder guides and USB tools.** Consolidated documentation in
+  `../pisonic-remote/doc/`, with macOS/Linux/Windows setup, rendering and directory
+  explanations, a color-coded reference wiring page, a shared Python build
+  pipeline and guarded auto-detecting USB flashing. The peripheral firmware and
+  actual-board qualification remain incomplete; BLK wiring is conditional.
+- **Native ESP32 remote build foundation.** Separate pinned ESP-IDF v5.5.1
+  diagnostic project, C++ host/Unity tests, Python conformance fixtures,
+  independent build CI and validated single-app USB installation/update artifacts.
+  The ESP32-S3-Zero Mini/ST7789 reference profile is unqualified and has no
+  peripheral GPIO assignments. This is not yet a connected remote; see
+  `../pisonic-remote/README.md` for build evidence and hardware gates.
+- **Bounded Pi presentation transport.** Opt-in v2 scene, long-poll update and
+  immutable RGB565/A8 asset endpoints; worker-isolated publication, read-only
+  volatile files, stale-player detection, bounded retention and independent
+  HTTP control/download/waiter admission. See `doc/remote/esp32-remote-transport.md`.
+  ESP32 firmware and Pi hardware performance qualification remain open.
+- **Shared Pi presentation scenes.** Immutable interpreted rows, independent
+  revisions/content identities, replay-safe overlay timing and recorded-scene
+  rendering prepare the ESP32 workstream. Actual ESP32 firmware remains deferred;
+  see `doc/remote/esp32-remote-scenes.md` and the Step 6 transport contract.
+- **Opt-in v2 remote control API.** Adds capabilities, sessions/renewal, effective
+  state, identified commands and monotonic time correlation. Player-owned retry
+  results survive web restarts; volume pickup tokens reject stale writers. The
+  API is disabled by default and remains trusted-LAN/passwordless when enabled.
+  See [`remote protocol`](doc/remote/remote-protocol.md). No ESP32 firmware is included.
+- **Bounded Pi control dispatcher.** A single worker now orders control intents,
+  expires queued work, and supports internal session-scoped retry tickets with
+  bounded result retention. Adds cooperative writer shutdown and both-panel
+  synthetic baseline scenarios. ESP32 firmware remains planned.
+- **Pi control foundations for the planned ESP32 remote.** Adds internal typed
+  intents, confirmed control state/generations, player-owned volume application,
+  and stale source-observation rejection. See
+  [`execution log`](../pisonic-remote/doc/esp32-remote-progress.md) for qualification limits.
+- **ESP32-S3 remote implementation plan.** Documents the proposed native ESP-IDF
+  firmware, hybrid rendering, soft takeover, open phone setup AP/UI, five-second
+  GPIO defaults reset, ESP32-S3-Zero Mini board budgets, Mac build instructions,
+  USB-first firmware updates with optional deferred OTA, and staged validation.
+  This is planning documentation, not implemented remote support. See
+  [`../pisonic-remote/doc/esp32-remote-plan.md`](../pisonic-remote/doc/esp32-remote-plan.md).
 - **WiFi network scanning.** The authenticated Network page can scan for nearby
   visible SSIDs in an explicit selector while retaining manual network-name
   entry for hidden networks.
 
 ### Fixed
+- **Display motion and scheduling.** Scrolling now uses elapsed time instead of
+  composition count, preserving OSD pauses across frame skips. Event/deadline
+  waits replace fixed off/idle sleeps and independently expire overlays while
+  retaining one SPI writer and periodic self-healing repaint. Configurable
+  16 px/s defaults remain provisional until Pi baseline calibration.
+- **Local inputs and volume takeover.** Float-preserving filtering, stable
+  press/release debounce and fault-aware sampling replace blocking debounce sleeps.
+  A bounded nonblocking adapter retains command completion tickets, coalesces
+  knob samples, expires stale edges and requires deliberate pickup after another
+  volume owner. ADC failures cannot manufacture OFF or release transitions.
+- **Control latency and backend failure reporting.** Metadata fetching no longer
+  runs in control application. Cached status updates remain immediate without
+  reporting accepted playback as observed audio. D-Bus/Spotify calls have explicit
+  timeouts, socket handlers are bounded, and failed competing-source inhibition
+  prevents successful preset feedback. Native hardware stalls still require
+  appliance qualification and supervisor recovery.
+- **Local standby and volume application.** Failed ALSA writes no longer produce
+  successful volume feedback; presets are rejected in standby or with radio
+  disabled. Booting OFF does not start a preset. Amplifier shutdown precedes
+  backend operations, and no-amplifier profiles remain mixer-muted in standby.
+- **MPD command failures.** Bound each `mpc` subprocess and prevent the watchdog
+  from restarting a partially replaced playlist after a failed preset change.
 - **Cached DHCP leases no longer remain active indefinitely without server
   confirmation.** An optimistic address, route and DNS configuration is removed
   after 20 seconds without a DHCP ACK, preventing stale state from blocking a

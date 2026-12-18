@@ -13,6 +13,20 @@ libraries are stubbed, so the whole developer workflow runs on your workstation
 > To change the parametric-EQ DSP, ALSA route or graph, see the developer section
 > of [`equalizer.md`](equalizer.md#developer-architecture).
 
+The ESP32 firmware foundation now lives in the separate **pisonic-remote**
+repository. Its ESP-IDF v5.5.1 SDK, host C++ tests, artifact-policy tests and CI
+are **not** Pi prerequisites. Generated controller firmware does not ship in
+the Buildroot image. The [Pi-side contracts](remote/README.md) remain here.
+
+`scripts/remote_golden.py --check` checks the committed Pi reference fixture
+without a controller checkout. To compare or regenerate the controller fixture
+explicitly from this checkout, use:
+
+```sh
+python scripts/remote_golden.py --check --output ../pisonic-remote/host-tests/golden.hpp
+# Omit --check only when intentionally updating the controller fixture.
+```
+
 ## Local setup
 
 The application and its host tests use **Python 3.14**, matching the appliance.
@@ -157,6 +171,13 @@ line count. Keep new behavior with its owning domain:
   `template_common.py`.
 - `lib/display/display_control.py` owns display state, scheduling, and panel I/O;
   artwork and transient pixel rendering belong in `display_rendering.py`.
+  Immutable presentation records/versioning belong in `scene.py`, and pure
+  elapsed-time trajectories in `motion.py`; neither depends on hardware/Pillow.
+- Remote asset encoding belongs in `lib/display/remote_assets.py`, volatile
+  publication in `lib/remote_publication.py`, and the web-only watcher in
+  `radio_web/remote_read_model.py`. `radio_web/scene_protocol.py` validates the
+  shared wire/storage format without importing hardware or Pillow. See
+  [the transport contract](remote/esp32-remote-transport.md) for limits and tests.
 - `radio_web/firmware_installer.py` owns trusted queue and worker lifecycle;
   restricted SWU/CPIO parsing belongs in `firmware_archive.py`.
 

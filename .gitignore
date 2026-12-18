@@ -46,6 +46,9 @@ scripts/build-image.ini
 # Host-side firmware artifacts produced by scripts/build_image.py
 /artifacts/
 
+# Legacy local ESP32 caches/configuration retained after extraction to pisonic-remote.
+/esp32-remote/
+
 # Generated at runtime by SpotifyService.create_config_yml() — not committed
 lib/spotify_service/spotify.conf
 

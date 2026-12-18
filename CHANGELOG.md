@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   running, with bounded TERM-to-KILL escalation and crash backoff.
 
 ### Security
+- Upgrade the development-only filelock dependency to 4.3.0 with regenerated
+  hashes, fixing the lock acquisition, recovery and file-handling vulnerabilities
+  reported by Dependabot. The appliance runtime dependencies are unchanged.
 - Upgrade Pillow to 13.0.0 and Requests to 2.34.2; backport their verified
   Buildroot recipes plus urllib3 2.8.0, certifi 2026.10.23 and idna 3.20 without modifying
   the pinned stock checkout. Include Pillow's upstream cross-compilation fix.

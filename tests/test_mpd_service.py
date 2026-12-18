@@ -30,12 +30,28 @@ def test_run_command_returns_none_for_nonzero_status(monkeypatch):
     )
     monkeypatch.setattr(mpd_service.subprocess, "run", run)
     assert _service()._run_mpc_command("current -f %title%") is None
-    run.assert_called_once_with(["mpc", "current", "-f", "%title%"], capture_output=True, text=True)
+    run.assert_called_once_with(
+        ["mpc", "current", "-f", "%title%"],
+        capture_output=True,
+        text=True,
+        timeout=mpd_service.MPC_COMMAND_TIMEOUT,
+    )
 
 
 def test_run_command_exception_returns_none(monkeypatch):
     monkeypatch.setattr(mpd_service.subprocess, "run", mock.Mock(side_effect=OSError("missing")))
     assert _service()._run_mpc_command("status") is None
+
+
+def test_closed_watchdog_does_not_reassert_playback():
+    service = _service()
+    service._stop = threading.Event()
+    service.player_thread = mock.Mock()
+    service.player_thread.is_alive.return_value = False
+    service.check_state = mock.Mock()
+    assert service.close()
+    service.ensure_desired_play_state()
+    service.check_state.assert_not_called()
 
 
 def test_get_and_set_play_state():
@@ -54,6 +70,7 @@ def test_get_and_set_play_state():
 
     service._run_mpc_command.return_value = None
     assert service.set_play_state(True) is False
+    assert service.desired_play_state is False
 
 
 def test_play_index_runs_clear_add_play_and_rejects_invalid_index():
@@ -81,6 +98,7 @@ def test_station_navigation_wraps_in_both_directions():
 
 def test_play_index_stops_after_failed_mpc_command():
     service = _service()
+    service.desired_play_state = True
     service._run_mpc_command = mock.Mock(side_effect=["", None])
 
     assert service.play_index(2) is False
@@ -90,6 +108,15 @@ def test_play_index_stops_after_failed_mpc_command():
         mock.call("clear"),
         mock.call("add https://example.test/music"),
     ]
+
+
+def test_mpc_timeout_is_bounded_failure(monkeypatch):
+    monkeypatch.setattr(
+        mpd_service.subprocess,
+        "run",
+        mock.Mock(side_effect=subprocess.TimeoutExpired("mpc", mpd_service.MPC_COMMAND_TIMEOUT)),
+    )
+    assert _service()._run_mpc_command("play") is None
 
 
 def test_metadata_filters_status_lines_and_uses_station_logo(monkeypatch):
@@ -124,10 +151,9 @@ def test_check_state_reconciles_and_recovers_after_failure(monkeypatch):
     service.set_play_state.reset_mock()
     restart = mock.Mock()
     monkeypatch.setattr(mpd_service.utility, "restart_systemd_service", restart)
-    monkeypatch.setattr(mpd_service, "sleep", mock.Mock())
     service.check_state(True)
-    assert service.set_play_state.call_args_list == [mock.call(False), mock.call(True)]
-    restart.assert_called_once_with("mpd.service")
+    assert service.set_play_state.call_args_list == [mock.call(False)]
+    restart.assert_not_called()
 
 
 def test_logo_path_rejects_traversal_and_prefers_managed_file(monkeypatch):

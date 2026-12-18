@@ -284,8 +284,8 @@ def test_track_navigation_issues_avrcp_commands(monkeypatch):
 
     assert service.previous_track() is True
     assert service.next_track() is True
-    player.Previous.assert_called_once_with()
-    player.Next.assert_called_once_with()
+    player.Previous.assert_called_once_with(timeout=2.0)
+    player.Next.assert_called_once_with(timeout=2.0)
 
 
 def test_track_navigation_disconnect_is_soft_failure(monkeypatch):

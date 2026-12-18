@@ -73,7 +73,7 @@ class AirplayService(MusicSource):
         while not self._stop.is_set():
             try:
                 bus = dbus.SystemBus()
-                remote = bus.get_object(SHAIRPORT_BUS_NAME, SHAIRPORT_OBJECT_PATH)
+                remote = bus.get_object(SHAIRPORT_BUS_NAME, SHAIRPORT_OBJECT_PATH, introspect=False)
                 interface = dbus.Interface(remote, PROPERTIES_IFACE)
                 remote_control = dbus.Interface(remote, REMOTE_CONTROL_IFACE)
                 with self._lock:
@@ -82,7 +82,7 @@ class AirplayService(MusicSource):
                 delay = 1.0
                 while not self._wait(1):
                     try:
-                        interface.Get(REMOTE_CONTROL_IFACE, "PlayerState")
+                        interface.Get(REMOTE_CONTROL_IFACE, "PlayerState", timeout=2.0)
                     except dbus.DBusException:
                         break
                 with self._lock:
@@ -160,7 +160,7 @@ class AirplayService(MusicSource):
         if interface is None:
             return ""
         try:
-            return str(interface.Get(REMOTE_CONTROL_IFACE, "PlayerState"))
+            return str(interface.Get(REMOTE_CONTROL_IFACE, "PlayerState", timeout=2.0))
         except dbus.DBusException:
             with self._lock:
                 if self.properties_interface is interface:
@@ -182,7 +182,7 @@ class AirplayService(MusicSource):
         if method is None:
             return False
         try:
-            method()
+            method(timeout=2.0)
             return True
         except dbus.DBusException as exc:
             logger.warning("AirPlay %s command failed: %s", command, exc)
@@ -217,7 +217,8 @@ class AirplayService(MusicSource):
         applied locally (the marker is authoritative).
         """
         if state:
-            self._set_inhibited(False)
+            if not self._set_inhibited(False):
+                return False
             # Some AirPlay 2 senders ignore the explicit Play command but honour
             # PlayPause. Only use the toggle for an observed Paused state so a
             # stale or repeated Play request cannot stop an active stream.
@@ -226,8 +227,9 @@ class AirplayService(MusicSource):
             return True
         # Stop: try to pause the sender, but always inhibit locally so routing
         # stops regardless of whether the remote command was honoured.
+        inhibited = self._set_inhibited(True)
         self._send_remote_command("Pause")
-        return self._set_inhibited(True)
+        return inhibited
 
     def play_index(self, index: int) -> bool:
         return False

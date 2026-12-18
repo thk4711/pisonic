@@ -3,6 +3,7 @@ import time
 from unittest import mock
 
 import dbus
+import pytest
 from airplay_service.airplay_service import AirplayService
 
 AIRPLAY_CONF = os.path.join(
@@ -11,6 +12,29 @@ AIRPLAY_CONF = os.path.join(
     "airplay_service",
     "airplay.conf",
 )
+
+
+def test_stop_inhibits_before_slow_remote_call(tmp_path):
+    service = AirplayService.__new__(AirplayService)
+    service._lock = __import__("threading").RLock()
+    service.inhibit_file = tmp_path / "inhibited"
+    service.remote_control_interface = mock.Mock()
+
+    def pause(**kwargs):
+        assert service.inhibit_file.exists()
+        assert kwargs == {"timeout": 2.0}
+        raise dbus.DBusException("timeout")
+
+    service.remote_control_interface.Pause.side_effect = pause
+    assert service.set_play_state(False)
+
+
+def test_failed_uninhibit_never_reports_wake_success():
+    service = AirplayService.__new__(AirplayService)
+    service._set_inhibited = mock.Mock(return_value=False)
+    service._send_remote_command = mock.Mock()
+    assert not service.set_play_state(True)
+    service._send_remote_command.assert_not_called()
 
 
 def _wait_until(predicate, timeout=1.0):
@@ -69,7 +93,7 @@ def test_set_play_state_stop_pauses_when_available_and_inhibits(monkeypatch, tmp
     service.inhibit_file = marker
 
     assert service.set_play_state(False) is True
-    remote.Pause.assert_called_once_with()
+    remote.Pause.assert_called_once_with(timeout=2.0)
     assert marker.exists()  # local fallback always applied
 
 
@@ -85,7 +109,7 @@ def test_set_play_state_stop_sends_airplay2_command_when_dacp_unavailable(monkey
     service.inhibit_file = marker
 
     assert service.set_play_state(False) is True
-    remote.Pause.assert_called_once_with()
+    remote.Pause.assert_called_once_with(timeout=2.0)
     assert marker.exists()
 
 
@@ -103,7 +127,7 @@ def test_set_play_state_start_clears_marker_and_plays(monkeypatch, tmp_path):
 
     assert service.set_play_state(True) is True
     assert not marker.exists()
-    remote.Play.assert_called_once_with()
+    remote.Play.assert_called_once_with(timeout=2.0)
 
 
 def test_set_play_state_start_uses_toggle_for_paused_sender(monkeypatch, tmp_path):
@@ -120,7 +144,7 @@ def test_set_play_state_start_uses_toggle_for_paused_sender(monkeypatch, tmp_pat
 
     assert service.set_play_state(True) is True
     assert not marker.exists()
-    remote.PlayPause.assert_called_once_with()
+    remote.PlayPause.assert_called_once_with(timeout=2.0)
     remote.Play.assert_not_called()
 
 
@@ -178,8 +202,8 @@ def test_track_navigation_uses_sender_remote_control(tmp_path):
 
     assert service.previous_track() is True
     assert service.next_track() is True
-    remote.Previous.assert_called_once_with()
-    remote.Next.assert_called_once_with()
+    remote.Previous.assert_called_once_with(timeout=2.0)
+    remote.Next.assert_called_once_with(timeout=2.0)
 
 
 def test_track_navigation_works_when_legacy_dacp_is_unavailable(tmp_path):
@@ -194,8 +218,8 @@ def test_track_navigation_works_when_legacy_dacp_is_unavailable(tmp_path):
 
     assert service.previous_track() is True
     assert service.next_track() is True
-    remote.Previous.assert_called_once_with()
-    remote.Next.assert_called_once_with()
+    remote.Previous.assert_called_once_with(timeout=2.0)
+    remote.Next.assert_called_once_with(timeout=2.0)
     props.Get.assert_not_called()
 
 

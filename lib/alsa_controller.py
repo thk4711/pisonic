@@ -10,9 +10,8 @@ logger = logging.getLogger(__name__)
 class ALSAController:
     """Thin wrapper around a single long-lived ALSA mixer handle.
 
-    The volume knob (polled by :class:`~adc_controller.ADCController`) can call
-    :meth:`set_volume` many times per second, so the mixer is opened once and
-    reused, and transparently re-opened if the handle goes stale.
+    The player applies input intents many times per second, so the mixer is
+    opened once and reused, and transparently re-opened if the handle goes stale.
     """
 
     def __init__(self, mixer_name: str = "Digital", mixer_max_percent: int = 100) -> None:
@@ -54,12 +53,13 @@ class ALSAController:
             return 0
         return int(100 * (math.log10(volume) / math.log10(100)))
 
-    def set_volume(self, volume: int) -> None:
+    def set_volume(self, volume: int) -> bool:
         """Set the volume on the ALSA mixer.
 
         The input is clamped to 0-100 and mapped through
         :meth:`linear_to_log_volume`. A stale mixer handle is re-opened once
-        before giving up.
+        before giving up. Return True only after a successful mixer write;
+        callers must not publish a failed write as a confirmed logical level.
 
         Args:
             volume (int): Desired linear volume level (clamped to 0-100).
@@ -76,10 +76,11 @@ class ALSAController:
         if self.mixer is None:
             self.mixer = self._open_mixer()
             if self.mixer is None:
-                return
+                return False
 
         try:
             self.mixer.setvolume(log_volume)
+            return True
         except alsaaudio.ALSAAudioError as e:
             # The handle may have gone stale; try to re-open it once.
             logger.warning(f"Failed to set volume, re-opening mixer: {e}")
@@ -87,5 +88,7 @@ class ALSAController:
             if self.mixer is not None:
                 try:
                     self.mixer.setvolume(log_volume)
+                    return True
                 except alsaaudio.ALSAAudioError as e2:
                     logger.error(f"Unable to set volume after re-open: {e2}")
+        return False

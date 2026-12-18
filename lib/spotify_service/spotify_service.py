@@ -211,7 +211,9 @@ class SpotifyService(MusicSource):
     def _send_player_command(self, command: str) -> bool:
         """POST one command to the pinned go-librespot player API."""
         try:
-            result = utility.make_request(f"{self.spotify_url}/player/{command}", method="POST")
+            result = utility.make_request(
+                f"{self.spotify_url}/player/{command}", method="POST", timeout=2.0
+            )
             return result is not None
         except Exception as e:
             logger.error(f"Unable to send Spotify {command} command: {e}")

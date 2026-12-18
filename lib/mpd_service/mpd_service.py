@@ -2,13 +2,13 @@ import logging
 import os
 import subprocess
 import threading
-from time import sleep
 from typing import List, Optional
 
 from music_source import Metadata, MusicSource
 from utilities import MANAGED_CONFIG_DIR, UtilityLibrary
 
 logger = logging.getLogger(__name__)
+MPC_COMMAND_TIMEOUT = 2.0
 
 utility = UtilityLibrary()
 
@@ -44,6 +44,7 @@ class MPDService(MusicSource):
             {"name": item, "url": conf[item]["url"], "logo": conf[item]["logo"]} for item in conf
         ]
         self._station_lock = threading.RLock()
+        self._stop = threading.Event()
         self.current_station = 0
         self.desired_play_state = False
         self.metadata = Metadata(name="", title="", cover="", md5="", state=False)
@@ -62,7 +63,12 @@ class MPDService(MusicSource):
             run.
         """
         try:
-            result = subprocess.run(["mpc"] + command.split(), capture_output=True, text=True)
+            result = subprocess.run(
+                ["mpc"] + command.split(),
+                capture_output=True,
+                text=True,
+                timeout=MPC_COMMAND_TIMEOUT,
+            )
             if result.returncode != 0:
                 logger.error(f"mpc command failed: {result.stderr.strip()}")
                 return None
@@ -73,10 +79,19 @@ class MPDService(MusicSource):
 
     def ensure_desired_play_state(self) -> None:
         """Continuously re-assert the desired play state in the background."""
-        sleep(20)
-        while True:
-            self.check_state(self.desired_play_state)
-            sleep(1)
+        if self._stop.wait(20):
+            return
+        while not self._stop.is_set():
+            # Read desired state under the same lock as explicit stop/selection;
+            # a stale watchdog observation must not restart playback after OFF.
+            with self._station_lock:
+                self.check_state(self.desired_play_state)
+            self._stop.wait(1)
+
+    def close(self, timeout: float = 5.0) -> bool:
+        self._stop.set()
+        self.player_thread.join(timeout)
+        return not self.player_thread.is_alive()
 
     def get_play_state(self) -> bool:
         """
@@ -102,13 +117,17 @@ class MPDService(MusicSource):
             bool: True when ``mpc`` accepted the command, False otherwise.
         """
         with self._station_lock:
-            self.desired_play_state = should_play
+            # Stop is always the safe retry target. Do not ask the watchdog to
+            # turn a rejected Play into a later, unacknowledged restart.
+            self.desired_play_state = False
             if should_play:
                 logger.info("Setting MPD to play state.")
                 result = self._run_mpc_command("play")
             else:
                 logger.info("Setting MPD to stop state.")
                 result = self._run_mpc_command("stop")
+            if result is not None:
+                self.desired_play_state = should_play
             return result is not None
 
     def play_index(self, index: int) -> bool:
@@ -131,6 +150,9 @@ class MPDService(MusicSource):
                 logger.error("Invalid station index: %s", index)
                 return False
 
+            # A partially replaced queue is not the last confirmed station.
+            # Do not let the watchdog start it after clear/add/play failed.
+            self.desired_play_state = False
             for command in ("clear", f"add {station['url']}", "play"):
                 if self._run_mpc_command(command) is None:
                     return False
@@ -215,6 +237,6 @@ class MPDService(MusicSource):
         except Exception as e:
             logger.error(f"Unable to check MPD state: {e}")
             self.set_play_state(False)
-            utility.restart_systemd_service("mpd.service")
-            sleep(5)
-            self.set_play_state(desired_state)
+            # Do not perform an unbounded service restart while holding the
+            # station lock, or replay a pre-failure Play after an explicit OFF.
+            # The appliance supervisor owns backend process recovery.

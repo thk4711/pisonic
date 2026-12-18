@@ -41,7 +41,7 @@ class TestSetVolume:
     def test_applies_profile_mixer_ceiling(self):
         ctrl = _controller_with_mock_mixer()
         ctrl.mixer_max_percent = 80
-        ctrl.set_volume(100)
+        assert ctrl.set_volume(100) is True
         ctrl.mixer.setvolume.assert_called_once_with(80)
 
     def test_clamps_below_zero(self):
@@ -80,3 +80,26 @@ class TestSetVolume:
             ctrl.set_volume(100)
         # Fell back to a freshly opened mixer and retried.
         fresh.setvolume.assert_called_once_with(100)
+
+    def test_failed_open_returns_false(self):
+        ctrl = _controller_with_mock_mixer()
+        ctrl.mixer = None
+        with mock.patch.object(ctrl, "_open_mixer", return_value=None) as opener:
+            assert ctrl.set_volume(25) is False
+        opener.assert_called_once_with()
+
+    def test_failed_retry_returns_false_without_unbounded_retries(self):
+        ctrl = _controller_with_mock_mixer()
+        ctrl.mixer.setvolume.side_effect = alsaaudio.ALSAAudioError("stale")
+        replacement = mock.Mock()
+        replacement.setvolume.side_effect = alsaaudio.ALSAAudioError("failed")
+        with mock.patch.object(ctrl, "_open_mixer", return_value=replacement) as opener:
+            assert ctrl.set_volume(25) is False
+        opener.assert_called_once_with()
+        replacement.setvolume.assert_called_once()
+
+    def test_successful_retry_reports_success(self):
+        ctrl = _controller_with_mock_mixer()
+        ctrl.mixer.setvolume.side_effect = alsaaudio.ALSAAudioError("stale")
+        with mock.patch.object(ctrl, "_open_mixer", return_value=mock.Mock()):
+            assert ctrl.set_volume(25) is True

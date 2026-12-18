@@ -256,9 +256,11 @@ class BluetoothService(MusicSource):
         if bus is None or path is None:
             return False
         try:
-            player = dbus.Interface(bus.get_object(self.service, path), MEDIA_PLAYER_IFACE)
+            player = dbus.Interface(
+                bus.get_object(self.service, path, introspect=False), MEDIA_PLAYER_IFACE
+            )
             method = getattr(player, command)
-            method()
+            method(timeout=2.0)
             return True
         except (AttributeError, dbus.DBusException) as exc:
             logger.warning("Bluetooth %s command failed: %s", command, exc)

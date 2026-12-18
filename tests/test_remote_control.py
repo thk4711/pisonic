@@ -309,13 +309,14 @@ def test_local_edge_queue_is_bounded_and_expires_before_late_replay(remote, monk
     assert controller.power_switch is True
 
 
-def test_expired_remote_ownership_and_stable_expired_command_result(remote):
+def test_expired_remote_ownership_and_stable_expired_command_result(remote, monkeypatch):
     controller, adapter = remote
     from control_dispatcher import CommandIdentity
     from control_state import PresetIntent
 
     clock = [100.0]
     controller._dispatcher._clock = lambda: clock[0]
+    monkeypatch.setattr("remote_control.monotonic", lambda: clock[0])
     data = session(remote)
     acquired = adapter.handle(
         "commands",
@@ -330,6 +331,7 @@ def test_expired_remote_ownership_and_stable_expired_command_result(remote):
             },
         ),
     )
+    assert acquired["ok"]
     token = acquired["data"]["token"]
     clock[0] += 301
     assert not controller._dispatcher.session_active((data["client_id"], data["session_id"]))

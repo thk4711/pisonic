@@ -1,0 +1,13 @@
+[
+  {"id": "radio-logo", "source": "mpd", "art": "logo", "name": "Test Radio", "title": "Artist - Track"},
+  {"id": "radio-fallback", "source": "mpd", "art": "none", "name": "Test Radio", "title": "Artist - Track"},
+  {"id": "long-metadata", "source": "mpd", "art": "logo", "name": "Test Radio", "title": "A deliberately long artist name - A deliberately long title that scrolls beyond either panel"},
+  {"id": "light-cover", "source": "spotify", "art": "light", "name": "Test Artist", "title": "Light Cover"},
+  {"id": "spotify", "source": "spotify", "art": "cover", "name": "Test Artist", "title": "Test Track"},
+  {"id": "airplay", "source": "airplay", "art": "cover", "name": "Test Artist", "title": "Test Track"},
+  {"id": "bluetooth", "source": "bluetooth", "art": "none", "name": "Test Phone", "title": "Test Track"},
+  {"id": "usb", "source": "usb", "art": "none", "name": "USB Audio", "title": "Test Track"},
+  {"id": "volume", "source": "mpd", "art": "logo", "name": "Test Radio", "title": "Test Track"},
+  {"id": "toast", "source": "mpd", "art": "logo", "name": "Test Radio", "title": "Test Track"},
+  {"id": "idle", "source": "mpd", "art": "none", "name": "Test Radio", "title": ""}
+]

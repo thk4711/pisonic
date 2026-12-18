@@ -136,6 +136,9 @@ class Theme(NamedTuple):
     # Rotate the entire rendered frame 180° in PIL before sending to the panel.
     # Use this when the display is physically mounted upside-down.
     rotate_180: bool = False
+    # Provisional fixed speeds; calibrate against Pi video, not loop interval.
+    title_scroll_pps: float = 16.0
+    artist_scroll_pps: float = 16.0
 
 
 # The default instance, reused as the per-key fallback source.
@@ -308,6 +311,8 @@ def build_theme(ui: Optional[Mapping[str, Any]]) -> Theme:
         idle_bg_bottom=parse_color(ui.get("idle_bg_bottom"), d.idle_bg_bottom),
         animations=animations,
         rotate_180=parse_bool(ui.get("rotate_180"), d.rotate_180),
+        title_scroll_pps=parse_float(ui.get("title_scroll_pps"), d.title_scroll_pps, 0.0, 100.0),
+        artist_scroll_pps=parse_float(ui.get("artist_scroll_pps"), d.artist_scroll_pps, 0.0, 100.0),
         adaptive_shadow=parse_bool(ui.get("adaptive_shadow"), d.adaptive_shadow),
         adaptive_shadow_luma=parse_int(
             ui.get("adaptive_shadow_luma"), d.adaptive_shadow_luma, 0, 255

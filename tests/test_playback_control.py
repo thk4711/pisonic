@@ -3,6 +3,7 @@
 import grp
 import os
 import socket
+import socketserver
 import stat
 import tempfile
 import threading
@@ -61,6 +62,30 @@ def test_protocol_round_trip_and_validation():
         player_protocol.decode_request(b'{"action":"play","extra":true}\n')
     with pytest.raises(ValueError):
         player_protocol.decode_response(b'{"ok":true}\n')
+
+
+def test_socket_handler_limit_rejects_without_spawning_thread(monkeypatch):
+    server = playback_control_server._Server.__new__(playback_control_server._Server)
+    server._slots = threading.BoundedSemaphore(1)
+    server._slots.acquire()
+    server.shutdown_request = mock.Mock()
+    spawn = mock.Mock()
+    monkeypatch.setattr(socketserver.ThreadingMixIn, "process_request", spawn)
+    request = mock.Mock()
+    server.process_request(request, "client")
+    server.shutdown_request.assert_called_once_with(request)
+    spawn.assert_not_called()
+
+
+def test_socket_handler_slot_released_after_failure(monkeypatch):
+    server = playback_control_server._Server.__new__(playback_control_server._Server)
+    server._slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(
+        socketserver.ThreadingMixIn, "process_request", mock.Mock(side_effect=RuntimeError)
+    )
+    with pytest.raises(RuntimeError):
+        server.process_request(mock.Mock(), "client")
+    assert server._slots.acquire(blocking=False)
 
 
 @pytest.mark.parametrize("action", player_protocol.ACTION_IDS)

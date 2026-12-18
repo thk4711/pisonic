@@ -41,12 +41,15 @@ class TransientState:
         self._clock = clock
         # Volume OSD: visible while clock() < _osd_until.
         self.osd_until: float = 0.0
+        self.osd_started_at: float = 0.0
         self.volume_pct: int = 0
         # Preset toast: visible while text is set and clock() < _toast_until.
         self.toast_until: float = 0.0
+        self.toast_started_at: float = 0.0
         self.toast_text: str = ""
         # Art crossfade: active while a source image is set and clock() < until.
         self.crossfade_until: float = 0.0
+        self.crossfade_started_at: float = 0.0
         self.crossfade_from: Optional[Any] = None
         # Idle screensaver bookkeeping: timestamp of the last playback activity.
         self.last_activity: float = self._clock()
@@ -60,7 +63,8 @@ class TransientState:
         """
         pct = max(0, min(100, int(pct)))
         self.volume_pct = pct
-        self.osd_until = self._clock() + duration
+        self.osd_started_at = self._clock()
+        self.osd_until = self.osd_started_at + duration
         return pct
 
     def show_toast(self, text: str, duration: float) -> str:
@@ -71,8 +75,9 @@ class TransientState:
         """
         text = (text or "").strip()
         self.toast_text = text
-        self.toast_until = self._clock() + duration if text else 0.0
-        self.last_activity = self._clock()
+        self.toast_started_at = self._clock()
+        self.toast_until = self.toast_started_at + duration if text else 0.0
+        self.last_activity = self.toast_started_at
         return text
 
     def mark_activity(self) -> None:
@@ -82,7 +87,8 @@ class TransientState:
     def start_crossfade(self, from_image: Any, duration: float) -> None:
         """Begin an art-layer crossfade *from* ``from_image`` over ``duration``."""
         self.crossfade_from = from_image
-        self.crossfade_until = self._clock() + duration
+        self.crossfade_started_at = self._clock()
+        self.crossfade_until = self.crossfade_started_at + duration
 
     def clear_crossfade(self) -> None:
         """Drop the finished crossfade source image."""

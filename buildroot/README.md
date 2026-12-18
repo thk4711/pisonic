@@ -231,8 +231,8 @@ buildroot/
 13. `S50dropbear` — Dropbear SSH server (disabled until explicitly enabled)
 14. `S50mpd` — Music Player Daemon (`/etc/mpd.conf`)
 15. `S90radio` — supervises `radio.py` (crash restart with exponential backoff +
-    a freeze-watcher that restarts a hung-but-alive app via the `/tmp/radio.alive`
-    heartbeat), which itself launches `nqptp`, `shairport-sync` and `go-librespot`
+    worker-health/startup checks via `lib/appliance_supervisor.py` and the
+    `/tmp/radio.alive` heartbeat), which itself launches `nqptp`, `shairport-sync` and `go-librespot`
     (paths injected via `RADIO_*_BINARY` env vars). The Bluetooth source is *not*
     launched here — `radio.py` only reads `org.bluez` metadata over D-Bus.
 16. `S99firmware-health` — starts a non-blocking 120-second local health evaluator
@@ -242,7 +242,7 @@ buildroot/
 > **Self-recovery.** Because the radio is an appliance it must never stay
 > unusable. Three layers recover automatically, cheapest first: `S90radio`
 > restarts a **crashed** `radio.py` (with backoff) and restarts a **frozen** one
-> (heartbeat goes stale → freeze-watcher kills it); and if the whole system
+> (worker health fails → supervisor kills only the player); and if the whole system
 > hangs, the **hardware watchdog** (`S14watchdog`) hard-resets the board. See
 > `doc/buildroot.md` → "Self-recovery and reliability".
 

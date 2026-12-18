@@ -44,9 +44,12 @@ selects, reorder the sections in `stations.conf`.
 1. Add a new section to `lib/mpd_service/stations.conf` with `url`, `logo` and
    `name`, placing it in the position (1–6) you want the button to select.
 2. Drop the matching logo PNG into `lib/mpd_service/logos/` using the filename
-   you set in `logo`. A **square-ish transparent PNG that fits within ~512×512**
-   renders best (the display fits it into a centred box and samples it for the
-   backdrop colour); the shipped files are a good template. **Optional:** leave
+   you set in `logo`. A **square-ish PNG that fits within ~512×512** renders
+   best; the shipped files are a good template. Logos scale to the full display
+   width, preserving their aspect ratio and centred vertically behind the
+   metadata. Space above/below and transparent areas reveal a logo-derived
+   backdrop. Tall logos may be cropped vertically; their sides are not cropped.
+   Keep important lettering away from the round bezel and text. **Optional:** leave
    `logo=` blank (or point at a missing file) and the display shows a generated
    initials tile from the station `name` instead — see [`assets.md`](assets.md).
 3. Rebuild/reflash the image (or, on a running target, restart PiSonic with

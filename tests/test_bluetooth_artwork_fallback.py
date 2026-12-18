@@ -104,7 +104,7 @@ def display(monkeypatch):
     monkeypatch.setattr(
         display_control,
         "threading",
-        types.SimpleNamespace(Thread=_InertThread, RLock=threading.RLock),
+        types.SimpleNamespace(Thread=_InertThread, RLock=threading.RLock, Event=threading.Event),
     )
     monkeypatch.setattr(display_control, "monotonic", lambda: 0.0)
     return display_control.DisplayController()

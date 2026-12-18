@@ -152,6 +152,8 @@ class USBAudioService(MusicSource):
         host has no active capture stream. The marker remains the authoritative
         routing state.
         """
+        if not self._set_inhibited(not desired_state):
+            return False
         if desired_state:
             if self._host_paused or self._capture_rate() <= 0:
                 self._send_media_key("playpause")
@@ -159,7 +161,7 @@ class USBAudioService(MusicSource):
         else:
             if not self._host_paused:
                 self._host_paused = self._send_media_key("playpause")
-        return self._set_inhibited(not desired_state)
+        return True
 
     def play_index(self, index: int) -> bool:
         """USB Audio has no preset selection operation."""

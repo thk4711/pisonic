@@ -59,7 +59,7 @@ Fields:
 | --- | --- |
 | `available` | `true` when the web service could read a valid player status snapshot. |
 | `stale` | `true` when that snapshot has not been refreshed recently. |
-| `power` | Physical power-switch state, or `null` when unavailable. |
+| `power` | Effective logical power (false means standby), or `null` when unavailable; not a raw ADC reading. |
 | `active_source` | Current source ID, or `null`. Shipped IDs are `mpd`, `airplay`, `spotify`, `bluetooth`, and `usb`. |
 | `playing` | Active source playback state, or `null` when unknown. |
 | `metadata.name` | Current display name, such as an artist, station, or source name. |
@@ -113,7 +113,7 @@ responses use the same four fields with `ok` set to `false`.
 | `200` | `accepted` | The playback backend accepted or dispatched the command. |
 | `400` | `invalid_json` | The request body is not valid JSON. |
 | `400` | `invalid_request` | The request body is not an empty JSON object. |
-| `409` | `power_off` | The physical power switch is off; playback commands are disabled. |
+| `409` | `power_off` | The appliance is in logical standby; playback commands are disabled. |
 | `409` | `command_failed` | The active backend rejected the command or cannot perform it now. |
 | `415` | `unsupported_media_type` | The control request did not use `application/json`. |
 | `413` | `request_too_large` | The request body exceeds the server limit. |
@@ -137,6 +137,12 @@ An accepted response means the command was dispatched successfully; it does not
 guarantee that a remote sender or host acted on it. Read the metadata endpoint
 afterward if the client needs the observed playback state.
 
+The v1 API has no request identity or retry-deduplication contract. If a request
+times out or returns `player_unavailable`, an already-started command may still
+finish. Do not automatically repeat `next`/`previous` after that ambiguous
+failure: read current state first. Bounded internal queues/session tickets for
+future remote controls do not change this v1 limitation.
+
 ## Source-specific behavior
 
 - Internet Radio Play resumes the selected live stream rather than a saved
@@ -147,5 +153,7 @@ afterward if the client needs the observed playback state.
   its foreground media player.
 
 Source selection, volume, physical power control, station editing, and all other
-administration operations are outside this public API. The existing
-administration pages remain password-protected.
+administration operations are outside this **v1** API. The existing
+administration pages remain password-protected. The separate default-disabled
+[`/api/v2/remote` API](remote/remote-protocol.md) adds logical power, presets, sessions,
+and pickup-controlled volume without changing v1 fields or retry semantics.

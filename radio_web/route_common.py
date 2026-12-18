@@ -1,7 +1,7 @@
 """Shared request and response contracts for web route modules."""
 
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from . import (
     auth,
@@ -62,6 +62,9 @@ class Request:
     session: Optional[Session] = None
     sessions: Optional[auth.SessionStore] = None
     rate_limiter: Optional[auth.RateLimiter] = None
+    remote_model: Any = None
+    remote_cancel: Any = None
+    if_none_match: str = ""
 
 
 Handler = Callable[[Request], Response]

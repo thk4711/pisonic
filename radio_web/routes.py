@@ -6,7 +6,8 @@ public request contracts and exact table-based dispatch API used by the server.
 
 from typing import Dict, Optional, Tuple
 
-from . import artwork, auth, static_assets, system_status, templates
+from . import artwork, auth, route_remote, static_assets, system_status, templates
+from .remote_protocol import PREFIX as REMOTE_PREFIX
 from .route_adc_network import _adc_debug_get, _adc_debug_post, _network_get, _network_post
 from .route_common import (
     _HTML,
@@ -235,6 +236,8 @@ def resolve(req: Request) -> Response:
     for this method, or a 404 otherwise. The path is matched exactly (the
     server strips any query string first).
     """
+    if req.path == REMOTE_PREFIX or req.path.startswith(REMOTE_PREFIX + "/"):
+        return route_remote.resolve(req)
     handler: Optional[Handler] = ROUTES.get((req.method.upper(), req.path))
     if handler is not None:
         return handler(req)

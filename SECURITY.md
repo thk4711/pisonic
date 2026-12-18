@@ -47,6 +47,17 @@ that show a way to exploit them beyond the documented scope are welcome:
   CORS is not authentication and does not restrict non-browser clients. Do not
   port-forward, proxy, or otherwise expose this service to an untrusted network.
   See [`doc/public-api.md`](doc/public-api.md).
+- **Opt-in remote controls are also passwordless.** Enabling `[remote] enabled`
+  exposes `/api/v2/remote` power, preset, and pickup-controlled volume operations
+  to the same LAN. Session IDs and volume ownership tokens prevent stale control
+  writes; they are not authentication. The feature is disabled by default. See
+  [`doc/remote/remote-protocol.md`](doc/remote/remote-protocol.md).
+- **Opt-in remote presentation is public too.** Scene metadata and rasterized
+  artwork/text are readable over the same plain-HTTP LAN API. Opaque hashes and
+  checksums detect corruption; they are not authentication. Downloads are
+  allowlisted, bounded and non-symlink regular-file reads from player-owned
+  volatile storage. Never place secrets in display metadata. See
+  [`doc/remote/esp32-remote-transport.md`](doc/remote/esp32-remote-transport.md).
 - **Bluetooth A2DP** is discoverable and **auto-accepts pairing with no PIN**
   whenever nothing is connected — a deliberate home-appliance convenience.
   See [`doc/bluetooth.md`](doc/bluetooth.md).

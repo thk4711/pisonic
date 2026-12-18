@@ -11,11 +11,11 @@ the background metadata/play-state loop.
 
 import logging
 import os
+import signal
 import sys
 import threading
-from dataclasses import dataclass
-from time import sleep
-from typing import Any, Dict, List, Literal, Optional
+from time import monotonic
+from typing import Any, Dict, List, Optional
 
 # Handle --version as early as possible, before importing hardware-only modules
 # (RPi.GPIO etc.) so it works on any host. Resolve the version from the bundled
@@ -70,18 +70,44 @@ GPIO.setmode(GPIO.BCM)
 file_location = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(file_location, "lib"))
 
+from appliance_watchdog import ApplianceWatchdog, WorkerProgress, configure_diagnostics
+
+if __name__ == "__main__":
+    configure_diagnostics()
+
 # Import music controller
+import math
+from dataclasses import replace
+
 from adc_controller import ADCController
 from adc_snapshot import resolve_adc_status_file, write_adc_snapshot
 from airplay_service.airplay_service import AirplayService
+from alsa_controller import ALSAController
 from bluetooth_service.bluetooth_service import BluetoothService
+from control_dispatcher import ControlCommand, ControlDispatcher
+from control_state import (
+    AcquireVolumeIntent,
+    ControlIntent,
+    ControlResult,
+    ControlState,
+    OwnedVolumeIntent,
+    PlaybackIntent,
+    PowerIntent,
+    PresetIntent,
+    SourceObservation,
+    VolumeIntent,
+)
 
 # Import other custom modules
 from display.display_control import DisplayController
+from input_filters import qualified_crossing
+from local_inputs import LOCAL_OWNER, LocalInputs
 from mpd_service.mpd_service import MPDService
 from music_source import MusicSource
 from online_artwork import OnlineArtworkResolver
 from playback_control_server import PlaybackControlServer
+from remote_control import RemoteControl, project_state
+from remote_publication import Publication, invalidate
 from spotify_service.spotify_service import SpotifyService
 from status_snapshot import (
     artwork_descriptor,
@@ -96,23 +122,8 @@ from radio_web import artwork_store, audio_hardware_store, equalizer_store
 
 utility = UtilityLibrary()
 
-PlaybackResultCode = Literal[
-    "accepted",
-    "power_off",
-    "command_failed",
-    "unknown_action",
-    "internal_error",
-]
-
-
-@dataclass(frozen=True)
-class PlaybackResult:
-    """Bounded result returned by controller playback commands."""
-
-    ok: bool
-    code: PlaybackResultCode
-    message: str
-    source: str
+# Preserve the import used by existing playback callers.
+PlaybackResult = ControlResult
 
 
 def _build_online_artwork_resolver(
@@ -139,10 +150,10 @@ class RadioController:
         AMP_PIN (Optional[int]): BCM GPIO pin for the amplifier control, or
             ``None`` for a sound card with no power amp to switch.
         METADATA_UPDATE_INTERVAL (int): Interval in seconds for metadata updates.
-        MIXER_NAME (str): Audio mixer name used by the ADC controller.
+        MIXER_NAME (str): Audio mixer name owned by the player.
         services (list): List of available services and their states.
         active_service (object): The currently active service object.
-        power_switch (bool): Current state of the power switch.
+        power_switch (bool): Effective logical power, not a raw ADC reading.
     """
 
     def __init__(self) -> None:
@@ -170,6 +181,8 @@ class RadioController:
                 self.config.setdefault(section, {}).update(values)
 
         self._state_lock = threading.RLock()
+        self.control_state = ControlState()
+        self.power_switch = False
         self._control_server: Optional[PlaybackControlServer] = None
         # Music-source feature flags. Managed by the web
         # UI at /etc/radio/sources.ini; a missing file/key means "enabled" so a
@@ -250,12 +263,14 @@ class RadioController:
         except TypeError, ValueError:
             max_volume = 100
         max_volume = max(0, min(100, max_volume))
+        self.max_volume = max_volume
+        self.alsa_controller = ALSAController(
+            mixer_name=self.MIXER_NAME, mixer_max_percent=profile.mixer_max_percent
+        )
         self.adc_controller = ADCController(
-            mixer_name=self.MIXER_NAME,
-            mixer_max_percent=profile.mixer_max_percent,
-            switch_callback=self.handle_switch_state_change,
-            button_callback=self.handle_button_press,
-            volume_callback=self.handle_volume_change,
+            switch_callback=lambda _number, on: self._local_inputs.edge(PowerIntent(on)),
+            button_callback=lambda index: self._local_inputs.edge(PresetIntent(index)),
+            volume_callback=self._sample_local_volume,
             i2c_address=int(str(adc_conf["i2c_address"]), 0),
             i2c_bus=int(str(adc_conf.get("i2c_bus", 1)), 0),
             volume_min_input=float(adc_conf["volume_min_input"]),
@@ -267,6 +282,7 @@ class RadioController:
             max_volume=max_volume,
             snapshot_callback=self._write_adc_snapshot,
             start_thread=False,
+            input_status_callback=self._input_diagnostics,
         )
 
         # Define service states. Only enabled sources join the arbitration list
@@ -295,12 +311,10 @@ class RadioController:
             self.active_service = self.services[0]["service"]
         else:
             self.active_service = self.mpd
-        self.power_switch: bool = self.adc_controller.read_adc_switch()
 
-        # Liveness heartbeat. The BusyBox freeze-watcher (S90radio) kills and
-        # restarts this process if the heartbeat file goes stale, which catches
-        # a hung-but-alive app (e.g. a wedged D-Bus/ALSA/SPI/HTTP call inside the
-        # metadata loop) that the plain crash-restart supervisor never sees.
+        # The independent appliance monitor feeds only while every essential
+        # worker is healthy. S90radio's supervisor restarts a stale/missing app
+        # without killing itself or unrelated Python services.
         #
         # Resolution order: RADIO_HEARTBEAT_FILE env var (set by S90radio) wins,
         # then radio.conf [watchdog] heartbeat_file, else a sensible tmpfs
@@ -309,13 +323,76 @@ class RadioController:
         # degrades the feature to a silent no-op — it must never break the app
         # or the (Pi-less) test runs.
         _startup_logger.info("Init done")
+        self._initialize_controls()
+
+    def _initialize_controls(self) -> None:
+        """Start the sole control writer only after its collaborators exist."""
+        self._stop = threading.Event()
+        self._metadata_changed = threading.Event()
+        self._metadata_thread: Optional[threading.Thread] = None
+        self._metadata_progress = WorkerProgress()
+        self._health: Optional[ApplianceWatchdog] = None
+        self._dispatcher = ControlDispatcher(
+            self._apply_control,
+            self.control_state.server_instance,
+            snapshot=self._capture_control_result,
+        )
+        self._local_inputs = LocalInputs(self._dispatcher, self._control_snapshot, self.max_volume)
+        self._remote = RemoteControl(
+            self, enabled=getattr(self, "config", {}).get("remote", {}).get("enabled") is True
+        )
+        self._publication: Optional[Publication] = None
+        if self._remote.enabled:
+            try:
+                self._publication = Publication()
+                self.display.set_control_revision(
+                    self.control_state.server_instance, self.control_state.revision
+                )
+                self._publication.control(self._remote.state())
+                self.display.set_remote_sink(self._publication.submit)
+            except Exception:
+                logger.exception("Remote publication unavailable; controls remain independent")
+                if self._publication is not None:
+                    self._publication.close()
+                    self._publication = None
+        else:
+            invalidate()
+
+    def _observed_control(self) -> tuple:
+        source = getattr(self.active_service, "name", None)
+        playing = next((item["state"] for item in self.services if item["name"] == source), None)
+        return source, playing
+
+    def _control_snapshot(self) -> ControlState:
+        with self._state_lock:
+            state = self.control_state
+        if state.volume_owner not in (None, LOCAL_OWNER):
+            if not self._dispatcher.session_active(state.volume_owner):
+                # Expired owners are unusable immediately. The next acquisition
+                # replaces the stored token on the sole control writer.
+                return replace(state, volume_owner=None, volume_token="")
+        return state
+
+    def _sample_local_volume(self, position: Optional[float]) -> bool:
+        self._local_inputs.sample(position)
+        return True
+
+    def _input_diagnostics(self) -> dict:
+        state = self._control_snapshot()
+        return {
+            "volume": state.volume,
+            "filtered_position": self._local_inputs.knob.position,
+            "picked_up": state.volume_owner == LOCAL_OWNER,
+            "dropped_edges": self._local_inputs.dropped_edges,
+            "last_result": self._local_inputs.last_result,
+        }
 
     def _resolve_heartbeat_file(self) -> str:
         """Resolve the liveness heartbeat path, or ``''`` when disabled.
 
         The environment variable ``RADIO_HEARTBEAT_FILE`` takes precedence over
         the ``[watchdog]`` section of ``radio.conf`` so the init script can
-        keep the app and the freeze-watcher pointed at the same file. Returns
+        keep the app and the supervisor pointed at the same file. Returns
         an empty string when the feature is disabled or when no writable path
         can be determined, in which case :meth:`_touch_heartbeat` is a no-op.
         """
@@ -429,7 +506,7 @@ class RadioController:
         """
         return resolve_status_file(self.config, os.environ.get("RADIO_STATUS_FILE"))
 
-    def _collect_status_snapshot(self) -> Dict[str, Any]:
+    def _collect_status_snapshot(self, *, refresh_metadata: bool = True) -> Dict[str, Any]:
         """Build the display-safe status dict published to the web UI.
 
         Only display-safe primitives are included (source/track names, play
@@ -439,26 +516,47 @@ class RadioController:
         """
         with self._state_lock:
             active = self.active_service
+            generation = self.control_state.source_generation
         active_name = getattr(active, "name", "")
         now_playing: Dict[str, Any] = {}
-        try:
-            metadata = active.get_metadata()
-            now_playing = {
-                "name": metadata.name,
-                "title": metadata.title,
-                "album": metadata.album,
-                "state": bool(metadata.state),
-                "artwork": artwork_descriptor(
-                    active_name,
-                    os.path.basename(metadata.cover) if active_name == "mpd" else metadata.cover,
-                    metadata.md5,
-                ),
-            }
-        except Exception as exc:
-            logger.debug("Unable to read active metadata for status: %s", exc)
-        return build_snapshot(self.power_switch, active_name, now_playing, self.services)
+        if refresh_metadata:
+            try:
+                metadata = active.get_metadata()
+                now_playing = {
+                    "name": metadata.name,
+                    "title": metadata.title,
+                    "album": metadata.album,
+                    "state": bool(metadata.state),
+                    "artwork": artwork_descriptor(
+                        active_name,
+                        os.path.basename(metadata.cover)
+                        if active_name == "mpd"
+                        else metadata.cover,
+                        metadata.md5,
+                    ),
+                }
+            except Exception as exc:
+                logger.debug("Unable to read active metadata for status: %s", exc)
+        with self._state_lock:
+            if (
+                active is not self.active_service
+                or generation != self.control_state.source_generation
+            ):
+                # An old unlocked metadata read must not relabel a new source.
+                active_name = getattr(self.active_service, "name", "")
+                now_playing = {}
+            elif refresh_metadata:
+                self._cached_status_source = active
+                self._cached_status_generation = generation
+                self._cached_now_playing = now_playing
+            elif (
+                getattr(self, "_cached_status_source", None) is active
+                and getattr(self, "_cached_status_generation", None) == generation
+            ):
+                now_playing = getattr(self, "_cached_now_playing", {})
+            return build_snapshot(self.power_switch, active_name, now_playing, self.services)
 
-    def _write_status_snapshot(self) -> None:
+    def _write_status_snapshot(self, *, refresh_metadata: bool = True) -> None:
         """Atomically write the status snapshot; a silent no-op when disabled.
 
         Delegates to :func:`status_snapshot.write_snapshot`, which uses the same
@@ -466,78 +564,231 @@ class RadioController:
         so a reader never observes a partial file. Any
         error degrades to a no-op and must never break the loop.
         """
-        write_snapshot(self._status_file, self._collect_status_snapshot())
+        with self._state_lock:
+            revision = self.control_state.revision
+        snapshot = self._collect_status_snapshot(refresh_metadata=refresh_metadata)
+        with self._state_lock:
+            # A metadata read can overlap a command. Never let its later file
+            # rename replace a newer control snapshot with pre-command settings.
+            if revision != self.control_state.revision:
+                snapshot = self._collect_status_snapshot(refresh_metadata=False)
+            write_snapshot(self._status_file, snapshot)
 
     def _write_adc_snapshot(self, snapshot: Dict[str, Any]) -> None:
         """Publish one best-effort ADC diagnostics sample for radio-web."""
         write_adc_snapshot(self._adc_status_file, snapshot)
 
     def handle_switch_state_change(self, switch_number: int, new_state: bool) -> None:
-        """
-        Handle changes in the state of a switch.
-
-        Args:
-            switch_number (int): Number of the switch
-            new_state (bool): New state of the power switch.
-        """
-        logger.debug(f"Switch number {switch_number} state changed to: {new_state}")
+        """Adapt a debounced physical transition to logical standby."""
         if switch_number == 1:
-            with self._state_lock:
-                self.power_switch = new_state
-                self.display.toggle_backlight(new_state)
-                self.active_service.set_play_state(new_state)
-                self.update_metadata()
-            if self.AMP_PIN is not None:
-                GPIO.output(self.AMP_PIN, new_state)
+            result = self.dispatch_control(PowerIntent(new_state))
+            if not result.ok:
+                logger.warning("Power change failed: %s", result.code)
         else:
             logger.warning(f"unknown switch {switch_number} change detected")
 
     def handle_button_press(self, button_number: int) -> None:
+        """Use the same guarded preset operation as future remote inputs."""
+        result = self.dispatch_control(PresetIntent(button_number))
+        if not result.ok:
+            logger.debug("Preset rejected: %s", result.code)
+
+    def handle_volume_change(self, volume: int) -> bool:
+        """Apply a knob intent; false leaves the ADC sample eligible for retry."""
+        return self.dispatch_control(VolumeIntent(volume)).ok
+
+    def dispatch_control(self, intent: ControlIntent) -> ControlResult:
+        """Submit a local intent; never resubmit work because its waiter timed out.
+
+        Local producers retain the ticket until completion. The v1 socket may
+        disconnect meanwhile, but cannot identify retries; v1 has never promised
+        retry deduplication. Identified adapters use the dispatcher ticket API.
         """
-        Handle button press events, switching the active service to MPD and playing the selected index.
+        ticket = self._dispatcher.submit(ControlCommand(intent, monotonic() + 2.0))
+        return ticket.wait()
 
-        Args:
-            button_number (int): Button index that was pressed.
-        """
-        logger.debug(f"Button {button_number} pressed")
-        if 1 <= button_number <= 6:
-            with self._state_lock:
-                self.active_service = self.mpd
-                self.mpd.play_index(button_number)
-                # Immediately stop the other sources instead of waiting for the next
-                # arbitration tick. This matters for sources whose stop is best-effort
-                # remote control (AirPlay, USB): pressing a preset reliably switches
-                # away even if that source's sender keeps its stream open.
-                self._stop_other_services("mpd")
-                # Surface a brief preset toast naming the station on the display.
-                try:
-                    station = self.mpd.stations[button_number - 1]["name"]
-                    self.display.show_toast(station)
-                except Exception as e:
-                    logger.error(f"Unable to show preset toast: {e}")
-                self.update_metadata()
-        else:
-            logger.warning(f"unknown button {button_number} press detected")
+    def _apply_control(self, intent: ControlIntent) -> ControlResult:
+        """Worker-only application; state locks protect commits, not backend I/O."""
+        result = self._apply_intent(intent)
+        return self._capture_control_result(result)
 
-    def handle_volume_change(self, volume: int) -> None:
-        """Forward a volume-knob change to the display's volume OSD.
-
-        The ADC controller already applies the level to the ALSA mixer; this
-        surfaces it on screen as a briefly-shown, auto-hiding overlay and pushes
-        the new level to the equalizer runtime file so the optional loudness
-        compensation can taper its bass/treble boost live with the volume knob.
-        Both steps are guarded so a hiccup never disturbs the ADC loop.
-
-        Args:
-            volume (int): The new volume level, 0..100.
-        """
+    def _capture_control_result(self, result: ControlResult) -> ControlResult:
+        with self._state_lock:
+            source, playing = self._observed_control()
+            state = self.control_state
+        publication = getattr(self, "_publication", None)
+        if publication is not None:
+            publication.control(project_state(state, source, playing))
         try:
-            self.display.show_volume(volume)
-        except Exception as e:
-            logger.error(f"Unable to show volume OSD: {e}")
-        self._update_loudness_volume(volume)
+            self.display.set_control_revision(state.server_instance, state.revision)
+        except Exception:
+            logger.exception("Unable to correlate presentation revision")
+        return replace(result, state=state, observed_source=source, observed_playing=playing)
 
-    def handle_playback_action(self, action: str) -> PlaybackResult:
+    def _apply_intent(self, intent: ControlIntent) -> ControlResult:
+        if isinstance(intent, AcquireVolumeIntent):
+            state = self.control_state
+            if intent.owner != LOCAL_OWNER and not self._dispatcher.session_active(intent.owner):
+                return ControlResult(False, "stale_session", "Session ended")
+            if intent.generation != state.volume_generation:
+                return ControlResult(False, "stale_volume", "Refresh volume target")
+            if (
+                state.volume is None
+                or any(
+                    type(value) not in (int, float)
+                    or not math.isfinite(value)
+                    or not 0 <= value <= self.max_volume
+                    for value in (intent.previous, intent.position)
+                )
+                or not qualified_crossing(intent.previous, intent.position, state.volume)
+            ):
+                return ControlResult(False, "pickup_required", "Fresh target crossing required")
+            with self._state_lock:
+                self.control_state = state.with_owner(intent.owner)
+            return ControlResult(
+                True, "accepted", "Volume acquired", ownership_token=self.control_state.volume_token
+            )
+        if isinstance(intent, OwnedVolumeIntent):
+            state = self.control_state
+            if intent.owner != LOCAL_OWNER and not self._dispatcher.session_active(intent.owner):
+                return ControlResult(False, "stale_session", "Session ended")
+            if state.volume_owner != intent.owner or state.volume_token != intent.token:
+                return ControlResult(False, "ownership_conflict", "Volume owner changed")
+            return self._apply_volume(intent.level, owned=True)
+        if isinstance(intent, VolumeIntent):
+            return self._apply_volume(intent.level)
+        if isinstance(intent, PowerIntent):
+            return self._apply_power(intent.on)
+        if isinstance(intent, PresetIntent):
+            if (
+                intent.config_revision is not None
+                and intent.config_revision != self._remote.preset_revision
+            ):
+                return ControlResult(False, "stale_presets", "Refresh preset mapping")
+            return self._apply_preset(intent.index)
+        if isinstance(intent, PlaybackIntent):
+            return self._apply_playback(intent.action)
+        if isinstance(intent, SourceObservation):
+            return self._apply_observation(intent)
+        return ControlResult(False, "unknown_action", "Unknown control intent")
+
+    def _publish_control(self, *, refresh_metadata: bool = True) -> None:
+        """Presentation/publication failure must not undo an applied setting."""
+        try:
+            self._write_status_snapshot(refresh_metadata=False)
+            if refresh_metadata:
+                self._metadata_changed.set()
+        except Exception:
+            logger.exception("Unable to publish applied control")
+
+    def _apply_volume(self, level: int, *, owned: bool = False) -> ControlResult:
+        if type(level) is not int or not 0 <= level <= 100:
+            return ControlResult(False, "invalid_request", "Volume must be an integer in 0..100")
+        level = min(level, self.max_volume)
+        if self.control_state.volume == level:
+            if not owned:
+                with self._state_lock:
+                    self.control_state = self.control_state.with_owner(None)
+            return ControlResult(True, "accepted", "Volume unchanged")
+        # Keep the mixer muted in standby, including profiles without an amp GPIO.
+        if self.alsa_controller.set_volume(level if self.power_switch else 0) is not True:
+            return ControlResult(False, "command_failed", "Mixer write failed")
+        with self._state_lock:
+            self.control_state = self.control_state.with_volume(level)
+            if not owned:
+                self.control_state = self.control_state.with_owner(None)
+        self._update_loudness_volume(level)
+        try:
+            self.display.show_volume(level)
+        except Exception:
+            logger.exception("Unable to show volume OSD")
+        self._publish_control(refresh_metadata=False)
+        return ControlResult(True, "accepted", "Volume applied")
+
+    def _apply_power(self, on: bool) -> ControlResult:
+        if type(on) is not bool:
+            return ControlResult(False, "invalid_request", "Power must be boolean")
+        if on and self.power_switch:
+            return ControlResult(True, "accepted", "Power unchanged")
+        if not on:
+            # Disable physical output before any potentially slow backend call.
+            if self.AMP_PIN is not None:
+                GPIO.output(self.AMP_PIN, False)
+            try:
+                muted = self.alsa_controller.set_volume(0) is True
+            except Exception:
+                logger.exception("Unable to mute output; continuing standby inhibition")
+                muted = False
+            with self._state_lock:
+                self.power_switch = False
+                self.control_state = self.control_state.with_power(False)
+            stopped = self._stop_other_services("", force=True)
+            ok = muted and stopped
+        else:
+            if not self._stop_other_services(getattr(self.active_service, "name", "")):
+                return ControlResult(False, "command_failed", "Source inhibition failed")
+            level = self.control_state.volume
+            if level is None or self.alsa_controller.set_volume(level) is not True:
+                return ControlResult(False, "command_failed", "No safe applied startup volume")
+            # Resume only an enabled source. A rejection leaves standby intact.
+            enabled = any(item["service"] is self.active_service for item in self.services)
+            try:
+                if enabled and self.active_service is self.mpd:
+                    selected = self.control_state.preset or self.mpd.current_station + 1
+                    resumed = self.mpd.play_index(selected) is True
+                else:
+                    resumed = enabled and self.active_service.set_play_state(True) is True
+                if resumed and self.AMP_PIN is not None:
+                    GPIO.output(self.AMP_PIN, True)
+            except Exception:
+                self.alsa_controller.set_volume(0)
+                self._stop_other_services("", force=True)
+                raise
+            if not resumed:
+                self.alsa_controller.set_volume(0)
+                self._stop_other_services("", force=True)
+                return ControlResult(False, "command_failed", "Source resume failed")
+            with self._state_lock:
+                self.power_switch = True
+                self.control_state = self.control_state.with_power(True)
+            ok = True
+        try:
+            self.display.toggle_backlight(self.power_switch)
+        except Exception:
+            logger.exception("Unable to update backlight")
+        self._publish_control()
+        return ControlResult(
+            ok,
+            "accepted" if ok else "command_failed",
+            "Power applied" if ok else "Standby requested; mute or source inhibition failed",
+        )
+
+    def _apply_preset(self, index: int) -> ControlResult:
+        if not self.power_switch:
+            return ControlResult(False, "power_off", "Power switch is off", "mpd")
+        if not self.source_flags.get("internet_radio", True):
+            return ControlResult(False, "source_disabled", "Internet radio is disabled", "mpd")
+        if type(index) is not int or not 1 <= index <= min(6, len(self.mpd.stations)):
+            return ControlResult(False, "invalid_request", "Invalid preset index", "mpd")
+        if self.mpd.play_index(index) is not True:
+            return ControlResult(False, "command_failed", "Preset was rejected", "mpd")
+        if not self._stop_other_services("mpd"):
+            self._apply_power(False)
+            return ControlResult(False, "command_failed", "Source inhibition failed", "mpd")
+        with self._state_lock:
+            self.active_service = self.mpd
+            self.control_state = self.control_state.with_selection(index)
+        try:
+            self.display.show_toast(self.mpd.stations[index - 1]["name"])
+        except Exception:
+            logger.exception("Unable to show preset toast")
+        self._publish_control()
+        return ControlResult(True, "accepted", "Preset accepted", "mpd")
+
+    def handle_playback_action(self, action: str) -> ControlResult:
+        return self.dispatch_control(PlaybackIntent(action))
+
+    def _apply_playback(self, action: str) -> ControlResult:
         """Dispatch a playback action to the active source."""
         commands = {
             "play": lambda source: source.set_play_state(True),
@@ -549,45 +800,39 @@ class RadioController:
         if command is None:
             return PlaybackResult(False, "unknown_action", "Unknown playback action", "")
 
+        source = self.active_service
+        source_name = getattr(source, "name", "")
+        if not self.power_switch:
+            return PlaybackResult(False, "power_off", "Power switch is off", source_name)
+
+        try:
+            accepted = command(source)
+        except Exception as exc:
+            logger.error("Unable to %s %s: %s", action, source_name or "active source", exc)
+            return PlaybackResult(
+                False, "internal_error", "Playback command raised an error", source_name
+            )
+
+        if not isinstance(accepted, bool):
+            logger.error(
+                "%s.%s returned %s, expected bool",
+                source_name or "active source",
+                action,
+                type(accepted).__name__,
+            )
+            return PlaybackResult(
+                False, "internal_error", "Playback command returned an invalid result", source_name
+            )
+        if not accepted:
+            return PlaybackResult(
+                False, "command_failed", "Playback command was rejected", source_name
+            )
+
         with self._state_lock:
-            source = self.active_service
-            source_name = getattr(source, "name", "")
-            if not self.power_switch:
-                return PlaybackResult(False, "power_off", "Power switch is off", source_name)
-
-            try:
-                accepted = command(source)
-            except Exception as exc:
-                logger.error("Unable to %s %s: %s", action, source_name or "active source", exc)
-                return PlaybackResult(
-                    False, "internal_error", "Playback command raised an error", source_name
-                )
-
-            if not isinstance(accepted, bool):
-                logger.error(
-                    "%s.%s returned %s, expected bool",
-                    source_name or "active source",
-                    action,
-                    type(accepted).__name__,
-                )
-                return PlaybackResult(
-                    False,
-                    "internal_error",
-                    "Playback command returned an invalid result",
-                    source_name,
-                )
-            if not accepted:
-                return PlaybackResult(
-                    False, "command_failed", "Playback command was rejected", source_name
-                )
-
-            if action in ("play", "pause"):
-                for entry in self.services:
-                    if entry["service"] is source:
-                        entry["state"] = action == "play"
-                        break
-            self.update_metadata()
-            self._write_status_snapshot()
+            self.control_state = self.control_state.with_selection(
+                self.mpd.current_station + 1 if source is self.mpd else None
+            )
+        self._publish_control()
 
         return PlaybackResult(True, "accepted", "Playback command accepted", source_name)
 
@@ -613,9 +858,18 @@ class RadioController:
         The play/pause state is forwarded for the status chrome.
         """
         try:
-            metadata = self.active_service.get_metadata()
-            art_mode = "radio" if self.active_service is self.mpd else "cover"
-            source = getattr(self.active_service, "name", "")
+            with self._state_lock:
+                active = self.active_service
+                generation = self.control_state.source_generation
+            metadata = active.get_metadata()
+            with self._state_lock:
+                if (
+                    active is not self.active_service
+                    or generation != self.control_state.source_generation
+                ):
+                    return
+            art_mode = "radio" if active is self.mpd else "cover"
+            source = getattr(active, "name", "")
             self.display.update_metadata(
                 metadata.name,
                 metadata.title,
@@ -628,29 +882,35 @@ class RadioController:
         except Exception as e:
             logger.error(f"Unable to get metadata: {e}")
 
-    def _stop_other_services(self, keep_name: str) -> None:
+    def _stop_other_services(self, keep_name: str, *, force: bool = False) -> bool:
         """Stop every managed source except ``keep_name``.
 
         Shared by :meth:`check_play_states` (source arbitration) and
         :meth:`handle_button_press` (preset selection) so the single-active-source
-        invariant is enforced identically from both paths. A backend that fails to
-        stop is logged and skipped; it never breaks the caller.
+        invariant is enforced identically from both paths. Report failure after
+        attempting every source; a caller must not publish a successful switch
+        if another source could still be producing audio.
         """
+        ok = True
         for service in getattr(self, "services", []):
             if service["name"] == keep_name:
                 continue
             try:
-                if service["service"].get_play_state():
-                    service["service"].set_play_state(False)
+                if force or service["service"].get_play_state():
+                    if service["service"].set_play_state(False) is not True:
+                        logger.warning("Stop/inhibit rejected by %s", service["name"])
+                        ok = False
             except Exception as exc:
                 logger.error("Unable to stop %s: %s", service["name"], exc)
+                ok = False
+        return ok
 
     def check_play_states(self) -> None:
-        """
-        Check the play states of all services, update the active service, and ensure only one service is playing at a time.
-        """
-        changed_service_name = None
-
+        """Poll outside the control lock; discard observations superseded by intent."""
+        with self._state_lock:
+            source_generation = self.control_state.source_generation
+            power_generation = self.control_state.power_generation
+        states = []
         for service in self.services:
             try:
                 new_state = service["service"].get_play_state()
@@ -662,43 +922,90 @@ class RadioController:
             except Exception as exc:
                 logger.error("Unable to check %s state: %s", service["name"], exc)
                 new_state = False
-            if new_state and not service["state"]:
-                # List order is the documented priority for simultaneous starts.
-                if changed_service_name is None:
-                    changed_service_name = service["name"]
-                    with self._state_lock:
-                        self.active_service = service["service"]
-                self.update_metadata()
-            service["state"] = new_state
+            states.append((service["name"], new_state))
+        self.dispatch_control(SourceObservation(source_generation, power_generation, tuple(states)))
 
-        if changed_service_name:
-            self._stop_other_services(changed_service_name)
+    def _apply_observation(self, observation: SourceObservation) -> ControlResult:
+        state = self.control_state
+        if (observation.source_generation, observation.power_generation) != (
+            state.source_generation,
+            state.power_generation,
+        ):
+            return ControlResult(False, "stale_observation", "Source observation superseded")
+        states = dict(observation.states)
+        changed = None
+        with self._state_lock:
+            for service in self.services:
+                new_state = states.get(service["name"], False)
+                if (
+                    self.power_switch
+                    and new_state
+                    and not service["state"]
+                    and changed is None
+                    and service["service"] is not self.active_service
+                ):
+                    changed = service
+                service["state"] = new_state
+        if not self.power_switch:
+            # Reassert standby after observations (some backends clear inhibition
+            # on session end). Never select a newly playing source while off.
+            if not self._stop_other_services("", force=True):
+                return ControlResult(False, "command_failed", "Standby inhibition failed")
+        elif changed is not None:
+            if not self._stop_other_services(changed["name"]):
+                self._apply_power(False)
+                return ControlResult(False, "command_failed", "Source inhibition failed")
+            with self._state_lock:
+                self.active_service = changed["service"]
+                self.control_state = state.with_selection()
+            self._publish_control()
+        return ControlResult(True, "accepted", "Observation applied")
 
     def metadata_loop(self) -> None:
         """
         Continuous loop to update metadata and check play states at regular intervals.
 
-        Refreshes the liveness heartbeat on every iteration so the external
-        freeze-watcher can tell this (hardware/service-touching) thread is still
-        cycling. If a call below wedges for longer than the watcher's timeout,
-        the heartbeat goes stale and the app is killed and restarted.
+        Report progress, but never feed health independently of other workers.
+        The appliance monitor withholds the heartbeat if any essential worker
+        exits or stalls, including the ADC, controls and SPI compositor.
         """
-        while True:
+        while not self._stop.is_set():
+            self._metadata_changed.clear()
             try:
-                self._touch_heartbeat()
+                self._metadata_progress.working()
                 if self.power_switch:
                     self.update_metadata()
                 self.check_play_states()
                 self._write_status_snapshot()
+                if self._publication is not None:
+                    self._publication.control(self._remote.state(), heartbeat=True)
             except Exception:
                 logger.exception("Unhandled metadata-loop error")
-            sleep(self.METADATA_UPDATE_INTERVAL)
+            self._metadata_progress.waiting()
+            self._metadata_changed.wait(self.METADATA_UPDATE_INTERVAL)
+
+    def _start_watchdog(self) -> None:
+        assert self._metadata_thread is not None
+        assert self.adc_controller.adc_thread is not None
+        self._health = ApplianceWatchdog(
+            self._touch_heartbeat,
+            [
+                ("metadata", self._metadata_thread, self._metadata_progress),
+                ("adc", self.adc_controller.adc_thread, self.adc_controller.progress),
+                ("display", self.display.update_text_thread, self.display.progress),
+                ("controls", self._dispatcher._thread, self._dispatcher.progress),
+            ],
+            timeout=float(os.environ.get("RADIO_WORKER_TIMEOUT", "20")),
+        )
+        self._health.start()
 
     def _start_control_server(self) -> None:
         """Start the root-owned local playback-control listener."""
         if self._control_server is not None:
             return
-        server = PlaybackControlServer(self.handle_playback_action)
+        server = PlaybackControlServer(
+            self.handle_playback_action, remote_handler=self._remote.handle
+        )
         server.start()
         self._control_server = server
 
@@ -715,34 +1022,56 @@ class RadioController:
         """
         try:
             initial_volume = self.adc_controller.initialize_volume()
-            if initial_volume is None:
-                logger.error("No valid initial volume reading; audio remains disabled")
-                while True:
-                    sleep(1)
-            # Seed the loudness runtime volume once from the applied initial level
-            # so the boost is correct before the knob is first moved.
-            self._update_loudness_volume(initial_volume)
+            if initial_volume is None or not self.handle_volume_change(initial_volume):
+                logger.error("No confirmed initial volume; audio remains disabled")
+                self._stop.wait()
+                return
+            try:
+                initial_switch = self.adc_controller.read_adc_switch()
+            except Exception:
+                initial_switch = None
+            if initial_switch is None:
+                logger.error("No valid startup switch; remaining in standby")
+                initial_switch = False
+            self.adc_controller.seed_inputs(initial_volume, initial_switch)
+            # Prepare sources before starting either input or observation writers.
+            # Wake resumes MPD's selected preset; booting OFF never starts it.
+            self.handle_switch_state_change(1, initial_switch)
             self.adc_controller.start_monitoring()
-            self.power_switch = self.adc_controller.read_adc_switch()
-            self.handle_switch_state_change(1, self.power_switch)
             self._start_control_server()
-            # Establish the default MPD state before source arbitration starts.
-            # If an already-connected USB host is active, the first metadata
-            # poll then sees MPD and USB together and the documented service
-            # order lets USB win.  Starting MPD after the polling thread used to
-            # make MPD look like a later source transition, which inhibited USB.
-            if self.source_flags.get("internet_radio", True):
-                self.mpd.play_index(1)
-            threading.Thread(target=self.metadata_loop, daemon=True).start()
-            while True:
-                sleep(1)
+            self._metadata_thread = threading.Thread(target=self.metadata_loop, daemon=True)
+            self._metadata_thread.start()
+            self._start_watchdog()
+            self._stop.wait()
         except KeyboardInterrupt:
             logger.info("Shutting down...")
         finally:
+            if self._health is not None:
+                self._health.close()
+            self._stop.set()
+            self._metadata_changed.set()
             self._stop_control_server()
-            GPIO.cleanup()
+            self.display.set_remote_sink(None)
+            if self._publication is not None:
+                self._publication.close()
+            inputs_finished = self.adc_controller.close()
+            finished = self._dispatcher.close(timeout=15.0)
+            finished = finished and inputs_finished
+            if self._metadata_thread is not None:
+                self._metadata_thread.join(timeout=5.0)
+                finished = finished and not self._metadata_thread.is_alive()
+            if finished:
+                self._apply_power(False)
+                mpd_finished = self.mpd.close()
+                display_finished = self.display.close()
+                finished = mpd_finished and display_finished
+                if finished:
+                    GPIO.cleanup()
+            if not finished:
+                logger.error("Shutdown incomplete: backend still running; hardware not released")
 
 
 if __name__ == "__main__":
     radio_controller = RadioController()
+    signal.signal(signal.SIGTERM, lambda _signum, _frame: radio_controller._stop.set())
     radio_controller.start()

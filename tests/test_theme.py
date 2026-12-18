@@ -24,6 +24,15 @@ def test_partial_override_keeps_other_defaults():
     assert t.top_band_height == d.top_band_height
 
 
+def test_scroll_speed_overrides_are_independent_and_bounded():
+    t = theme.build_theme({"title_scroll_pps": "12.5", "artist_scroll_pps": "8"})
+    assert t.title_scroll_pps == 12.5
+    assert t.artist_scroll_pps == 8
+    t = theme.build_theme({"title_scroll_pps": "-1", "artist_scroll_pps": "1000"})
+    assert t.title_scroll_pps == 0
+    assert t.artist_scroll_pps == 100
+
+
 def test_adaptive_shadow_defaults_on_with_threshold():
     d = theme.Theme()
     assert d.adaptive_shadow is True

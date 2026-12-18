@@ -1,11 +1,12 @@
 import logging
+import math
 import threading
 import time
-from time import sleep
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from ads1115 import ADS1115
-from alsa_controller import ALSAController
+from appliance_watchdog import WorkerProgress
+from input_filters import DebouncedInput
 
 logger = logging.getLogger(__name__)
 
@@ -21,8 +22,7 @@ I2C_ADDRESS = 0x48
 # explicit and easy to tune.
 ADC_POLL_INTERVAL = 0.05  # seconds between successive channel reads
 SWITCH_DEBOUNCE = 0.05  # confirmation delay before accepting a switch change
-BUTTON_DEBOUNCE = 0.5  # delay after a button press before accepting the next
-ERROR_RETRY_DELAY = 0.5  # delay before retrying the loop after an exception
+BUTTON_DEBOUNCE = 0.05  # stable press/release qualification, never a blocking sleep
 SNAPSHOT_INTERVAL = 0.2  # at most five diagnostics snapshots per second
 
 
@@ -33,7 +33,6 @@ class ADCController:
 
     Attributes:
         ads (ADS1115): Instance of the ADS1115 ADC driver.
-        alsa_controller (ALSAController): Manages audio mixer volume settings.
         switch_callback (function): Callback function invoked when the switch state changes.
         button_callback (function): Callback function invoked when a button press is detected.
         adc_thread (threading.Thread): Thread running the ADC handling loop.
@@ -41,10 +40,9 @@ class ADCController:
 
     def __init__(
         self,
-        mixer_name: str,
         switch_callback: Callable[[int, bool], None],
         button_callback: Callable[[int], None],
-        volume_callback: Optional[Callable[[int], None]] = None,
+        volume_callback: Optional[Callable[[Optional[float]], bool]] = None,
         i2c_address: int = I2C_ADDRESS,
         i2c_bus: int = 1,
         volume_min_input: float = 0.93,
@@ -54,21 +52,19 @@ class ADCController:
         button_tolerance: float = 150,
         switch_threshold: float = 300,
         max_volume: int = 100,
-        mixer_max_percent: int = 100,
         snapshot_callback: Optional[Callable[[dict], None]] = None,
         start_thread: bool = True,
+        input_status_callback: Optional[Callable[[], dict]] = None,
     ) -> None:
         """
         Initializes the ADCController class.
 
         Args:
-            mixer_name (str): The name of the ALSA mixer to control.
             switch_callback (function): Callback function for switch state changes.
             button_callback (function): Callback function for button presses.
-            volume_callback (function, optional): Called with the new 0..100
-                volume level whenever the knob moves, in addition to setting the
-                ALSA mixer. Used to drive the on-screen volume OSD. ``None``
-                (the default) disables the notification.
+            volume_callback (function, optional): Deliver calibrated 0..100
+                float samples (None on faults) to a nonblocking input adapter.
+                The adapter retains completion tickets; the ADC never writes ALSA.
             i2c_address (int): I2C address of the ADS1115. Defaults to 0x48.
             i2c_bus (int): Linux I2C bus number. Defaults to 1 (/dev/i2c-1).
             volume_min_input (float): Minimum ADC value (mV) for the volume knob,
@@ -81,18 +77,14 @@ class ADCController:
                 Defaults to 3100.
             button_tolerance (float): Tolerance (mV) for button detection.
                 Defaults to 150.
-            max_volume (int): Maximum ALSA output volume (0..100) the knob is
-                allowed to reach. The mapped knob level is clamped to this cap
-                before it is applied, so the physical knob can never exceed it.
-                Defaults to 100 (uncapped). Managed by the web UI.
+            max_volume (int): Configured logical ceiling, for diagnostics only.
+                The player applies this cap once, independently of raw position.
         """
         self.ads = ADS1115(i2c_address=i2c_address, i2c_bus=i2c_bus)
-        self.alsa_controller = ALSAController(
-            mixer_name=mixer_name, mixer_max_percent=mixer_max_percent
-        )
         self.switch_callback = switch_callback
         self.button_callback = button_callback
         self.volume_callback = volume_callback
+        self.input_status_callback = input_status_callback
 
         # Calibration constants (see radio.conf [adc]).
         self.volume_min_input = volume_min_input
@@ -101,23 +93,35 @@ class ADCController:
         self.button_max = button_max
         self.button_tolerance = button_tolerance
         self.switch_threshold = switch_threshold
-        # Maximum output volume cap (0..100). Clamped defensively so an
-        # out-of-range managed value can never disable audio or exceed 100.
+        # Diagnostics copy of the player's logical volume ceiling.
         self.max_volume = max(0, min(100, int(max_volume)))
         self.snapshot_callback = snapshot_callback
         self._last_snapshot_at = 0.0
         self._raw_values = {0: None, 1: None, 2: None, 3: None}
+        self._faults: dict = {}
+        self._switch_filter = DebouncedInput(SWITCH_DEBOUNCE)
+        self._button_filter = DebouncedInput(BUTTON_DEBOUNCE)
 
         self.adc_thread: Optional[threading.Thread] = None
+        self.progress = WorkerProgress()
+        self._stop = threading.Event()
         if start_thread:
             self.start_monitoring()
 
     def start_monitoring(self) -> None:
         """Start the input loop once, after initial volume has been applied."""
-        if self.adc_thread is not None and self.adc_thread.is_alive():
+        if self._stop.is_set() or (self.adc_thread is not None and self.adc_thread.is_alive()):
             return
         self.adc_thread = threading.Thread(target=self.handle_adc, daemon=True)
         self.adc_thread.start()
+
+    def close(self, timeout: float = 2.0) -> bool:
+        """Stop sampling; no callbacks are started after the loop has exited."""
+        self._stop.set()
+        if self.adc_thread is not None:
+            self.adc_thread.join(timeout)
+            return not self.adc_thread.is_alive()
+        return True
 
     @staticmethod
     def map_value(
@@ -146,12 +150,14 @@ class ADCController:
 
     def _read_channel(self, channel: int) -> float:
         value = self.ads.read_channel_mv(channel)
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError("ADC sample unavailable")
         if not hasattr(self, "_raw_values"):
             self._raw_values = {0: None, 1: None, 2: None, 3: None}
         self._raw_values[channel] = value
         return value
 
-    def read_adc_volume(self, channel: int = 0) -> Optional[int]:
+    def read_adc_volume(self, channel: int = 0) -> Optional[float]:
         """
         Reads the ADC value for the volume knob and maps it to a volume level.
 
@@ -159,23 +165,21 @@ class ADCController:
             channel (int): The ADC channel to read from. Defaults to 0.
 
         Returns:
-            int or None: Mapped volume level, or None if the reading fails.
+            float: Calibrated position. Unavailable reads raise an exception.
         """
         value = self._read_channel(channel)
         return max(
             0,
             min(
                 100,
-                self.map_value(
-                    value,
-                    min_input=self.volume_min_input,
-                    max_input=self.volume_max_input,
-                ),
+                100.0
+                * (value - self.volume_min_input)
+                / (self.volume_max_input - self.volume_min_input),
             ),
         )
 
     def initialize_volume(self) -> Optional[int]:
-        """Read and explicitly apply the knob before playback is permitted."""
+        """Read the startup knob; the player must apply it before enabling audio."""
         try:
             volume = self.read_adc_volume()
         except Exception as exc:
@@ -183,9 +187,13 @@ class ADCController:
             return None
         if volume is None:
             return None
-        volume = min(volume, self.max_volume)
-        self.alsa_controller.set_volume(volume)
-        return volume
+        return int(round(volume))
+
+    def seed_inputs(self, volume: int, switch: bool) -> None:
+        """Remember valid startup inputs without manufacturing a second event."""
+        self._current_volume = volume
+        self._current_switch = switch
+        self._switch_filter.seed(int(switch))
 
     def read_adc_switch(self, channel: int = 2, threshold: Optional[float] = None) -> bool:
         """
@@ -258,9 +266,16 @@ class ADCController:
         if tolerance is None:
             tolerance = self.button_tolerance
         value = self._read_channel(channel)
-        return self.find_button(value, min_val, max_val, tolerance)
+        button = self.find_button(value, min_val, max_val, tolerance)
+        # R8 pulls AIN1 high on release. Intermediate gaps between ladder
+        # windows are not release: never rearm a held/bouncing button there.
+        if button is None and value <= max_val:
+            raise ValueError("Button ladder between valid bands")
+        return button
 
-    def _publish_snapshot(self, volume: Optional[int], switch: bool, button: Optional[int]) -> None:
+    def _publish_snapshot(
+        self, volume: Optional[float], switch: Optional[bool], button: Optional[int]
+    ) -> None:
         callback = getattr(self, "snapshot_callback", None)
         now = time.monotonic()
         last_snapshot = getattr(self, "_last_snapshot_at", 0.0)
@@ -268,7 +283,13 @@ class ADCController:
             return
         self._last_snapshot_at = now
         try:
-            unused = self._read_channel(3)
+            try:
+                unused = self._read_channel(3)
+                getattr(self, "_faults", {}).pop("3", None)
+            except Exception:
+                unused = None
+                if hasattr(self, "_faults"):
+                    self._faults["3"] = "unavailable"
             raw_volume = self._raw_values[0]
             mapped = (
                 None
@@ -281,17 +302,22 @@ class ADCController:
                     ),
                 )
             )
+            status_callback = getattr(self, "input_status_callback", None)
+            status = status_callback() if status_callback else {}
             callback(
                 {
+                    "faults": dict(getattr(self, "_faults", {})),
+                    "input_state": status,
                     "channels": {
                         "0": {
                             "name": "Volume",
                             "raw_mv": raw_volume,
                             "mapped_percent": mapped,
-                            "applied_percent": volume,
+                            "applied_percent": status.get("volume"),
+                            "sample_percent": volume,
                         },
                         "1": {"name": "Buttons", "raw_mv": self._raw_values[1], "button": button},
-                        "2": {"name": "Power", "raw_mv": self._raw_values[2], "on": bool(switch)},
+                        "2": {"name": "Power", "raw_mv": self._raw_values[2], "on": switch},
                         "3": {"name": "Unused", "raw_mv": unused},
                     },
                     "calibration": {
@@ -309,57 +335,41 @@ class ADCController:
             logger.debug("Unable to publish ADC diagnostics: %s", exc)
 
     def handle_adc(self) -> None:
-        """
-        The main loop that handles ADC readings for volume, switch, and buttons.
-        It continuously monitors the ADC channels and triggers corresponding callbacks.
-        """
-        current_volume = None
-        current_switch_state = False
-        current_button = None
+        """Sample every channel without debounce/backend sleeps; stop cooperatively."""
+        while not self._stop.is_set():
+            self.progress.working()
+            started = time.monotonic()
+            self.sample_once(started)
+            self._stop.wait(max(0.0, ADC_POLL_INTERVAL - (time.monotonic() - started)))
 
-        while True:
+    def sample_once(self, now: float) -> None:
+        """One independently fault-isolated pass, exposed for fake-clock testing."""
+        values: list[Any] = []
+        for channel, reader in enumerate(
+            (self.read_adc_volume, self.read_adc_buttons, self.read_adc_switch)
+        ):
             try:
-                desired_volume = self.read_adc_volume()
-                if desired_volume is not None:
-                    # Enforce the maximum-volume cap
-                    # before applying, so the physical knob can never drive the
-                    # output above the configured ceiling. The OSD reflects the
-                    # capped value too. getattr keeps this robust if the
-                    # controller was built without the cap (e.g. in tests).
-                    cap = getattr(self, "max_volume", 100)
-                    desired_volume = min(desired_volume, cap)
-                if desired_volume is not None and desired_volume != current_volume:
-                    current_volume = desired_volume
-                    self.alsa_controller.set_volume(desired_volume)  # adjust ALSA volume
-                    if self.volume_callback is not None:
-                        # Notify the display so it can show the volume OSD. Never
-                        # let a display error break the audio-volume loop.
-                        try:
-                            self.volume_callback(desired_volume)
-                        except Exception as e:
-                            logger.error(f"volume_callback failed: {e}")
-
-                sleep(ADC_POLL_INTERVAL)
-
-                desired_switch_state = self.read_adc_switch()
-                if desired_switch_state != current_switch_state:
-                    sleep(SWITCH_DEBOUNCE)  # Debounce delay
-                    if self.read_adc_switch() == desired_switch_state:
-                        current_switch_state = desired_switch_state
-                        self.switch_callback(
-                            1, current_switch_state
-                        )  # Callback for switch state change
-
-                sleep(ADC_POLL_INTERVAL)
-
-                button = self.read_adc_buttons()
-                if button and button != current_button:
-                    current_button = button
-                    self.button_callback(button)  # Callback for button press
-                    sleep(BUTTON_DEBOUNCE)  # Debounce delay
-
-                self._publish_snapshot(desired_volume, desired_switch_state, button)
-
-            except Exception as e:
-                logger.error(f"Error in ADC handling loop: {e}")
-                sleep(ERROR_RETRY_DELAY)  # Delay before retrying the loop
+                value = reader()
+                if channel != 1 and value is None:
+                    raise ValueError("ADC sample unavailable")
+                self._faults.pop(str(channel), None)
+            except Exception:
+                value = None
+                self._faults[str(channel)] = "unavailable"
+                self._raw_values[channel] = None
+            values.append(value)
+        volume, button, switch = values
+        try:
+            if self._switch_filter.sample(switch, now, valid=switch is not None):
+                self.switch_callback(1, bool(switch))
+            was_released = self._button_filter.value is None
+            if self._button_filter.sample(button, now, valid="1" not in self._faults):
+                if button is not None and was_released:
+                    self.button_callback(button)
+            # Every sample advances nonblocking ticket recovery, even if no knob
+            # changed or volume sampling failed. The adapter handles coalescing.
+            if self.volume_callback is not None:
+                self.volume_callback(volume)
+        except Exception:
+            logger.exception("Input callback failed")
+        self._publish_snapshot(volume, switch, button)

@@ -292,11 +292,19 @@ def test_controller_selects_new_usb_stream_and_stops_previous_source(monkeypatch
 
     previous = mock.Mock()
     previous.get_play_state.return_value = True
+    previous.set_play_state.return_value = True
     usb = mock.Mock()
     usb.get_play_state.return_value = True
 
     controller = radio.RadioController.__new__(radio.RadioController)
     controller._state_lock = threading.RLock()
+    controller.control_state = radio.ControlState(power=True)
+    controller.max_volume = 100
+    controller.mpd = previous
+    controller.mpd.stations = []
+    controller.source_flags = {"internet_radio": True}
+    controller.power_switch = True
+    controller._write_status_snapshot = mock.Mock()
     controller.active_service = previous
     controller.update_metadata = mock.Mock()
     controller.services = [
@@ -304,10 +312,23 @@ def test_controller_selects_new_usb_stream_and_stops_previous_source(monkeypatch
         {"name": "mpd", "service": previous, "state": True},
     ]
 
-    controller.check_play_states()
+    controller._initialize_controls()
+    try:
+        controller.check_play_states()
+    finally:
+        assert controller._dispatcher.close()
 
     assert controller.active_service is usb
     previous.set_play_state.assert_called_once_with(False)
+
+
+def test_inhibit_failure_does_not_send_host_key(tmp_path):
+    service = USBAudioService(inhibit_file=str(tmp_path / "inhibited"), hid_helper="")
+    service._set_inhibited = mock.Mock(return_value=False)
+    service._send_media_key = mock.Mock()
+    assert not service.set_play_state(True)
+    assert not service.set_play_state(False)
+    service._send_media_key.assert_not_called()
 
 
 def test_controller_prepares_sources_before_starting_arbitration(monkeypatch):
@@ -316,16 +337,25 @@ def test_controller_prepares_sources_before_starting_arbitration(monkeypatch):
 
     events = []
     controller = radio.RadioController.__new__(radio.RadioController)
+    controller.control_state = radio.ControlState()
+    controller._state_lock = threading.RLock()
+    controller.max_volume = 100
+    controller.source_flags = {"usb_audio": True, "internet_radio": True}
+    controller.mpd = mock.Mock(stations=[])
+    controller._initialize_controls()
+    controller._apply_power = mock.Mock()
+    controller.display = mock.Mock()
     controller.source_flags = {"usb_audio": True, "internet_radio": True}
     controller.adc_controller = mock.Mock()
     controller.adc_controller.initialize_volume.return_value = 25
+    controller.handle_volume_change = mock.Mock(return_value=True)
     controller.adc_controller.read_adc_switch.return_value = True
     controller.handle_switch_state_change = mock.Mock(
         side_effect=lambda number, state: events.append(("switch", state))
     )
     controller.mpd = mock.Mock()
-    controller.mpd.play_index.side_effect = lambda index: events.append(("mpd", index))
     controller.metadata_loop = mock.Mock()
+    controller._start_watchdog = mock.Mock()
     controller._start_control_server = mock.Mock(
         side_effect=lambda: events.append(("control", "start"))
     )
@@ -341,15 +371,20 @@ def test_controller_prepares_sources_before_starting_arbitration(monkeypatch):
         def start(self):
             events.append(("metadata", True))
 
+        def join(self, timeout):
+            pass
+
+        def is_alive(self):
+            return False
+
     monkeypatch.setattr(radio.threading, "Thread", FakeThread)
-    monkeypatch.setattr(radio, "sleep", mock.Mock(side_effect=KeyboardInterrupt))
+    monkeypatch.setattr(controller._stop, "wait", mock.Mock(side_effect=KeyboardInterrupt))
 
     controller.start()
 
     assert events == [
         ("switch", True),
         ("control", "start"),
-        ("mpd", 1),
         ("metadata", True),
         ("control", "stop"),
     ]

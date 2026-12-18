@@ -1,5 +1,6 @@
 """Artwork, status, and transient-overlay rendering for DisplayController."""
 
+import hashlib
 import logging
 import math
 import os
@@ -9,6 +10,7 @@ from typing import Any, Optional, Tuple
 
 import numpy as np
 from display import compositor, logo_fallback, textformat
+from display.scene import Scene
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 logger = logging.getLogger(__name__)
@@ -35,6 +37,9 @@ class DisplayRenderingMixin:
     _transient: Any
     _art_cache_key: Any
     _art_layer: Any
+    _background_id: str
+    _fade_from_id: str
+    _prepared_assets: dict[str, bytes]
     _top_bg_luma: Optional[float]
     _bottom_bg_luma: Optional[float]
     font_clock_status: Font
@@ -53,23 +58,30 @@ class DisplayRenderingMixin:
         raise NotImplementedError
 
     def _draw_text_with_shadow(
-        self, draw: ImageDraw.ImageDraw, pos: Tuple[int, int], text: str, font: Font, fill: Color
+        self,
+        draw: ImageDraw.ImageDraw,
+        pos: Tuple[int, int],
+        text: str,
+        font: Font,
+        fill: Color,
+        shadow_alpha: Optional[int] = None,
     ) -> None:
         raise NotImplementedError
 
     def _round_center_radius(self) -> Tuple[int, int, int]:
         raise NotImplementedError
 
-    def _open_cover(self) -> Tuple[Optional[Image.Image], str, str, str]:
+    def _open_cover(self, metadata: Any = None) -> Tuple[Optional[Image.Image], str, str, str]:
         """Open the current cover image (RGBA), returning it plus cache keys.
 
         Returns ``(image_or_None, cover_path, md5, art_mode)`` where the image
         is ``None`` when there is no cover or it fails to load.
         """
         with self._state_lock:
-            cover_path = self.metadata["cover"]
-            md5 = self.metadata["md5"]
-            art_mode = self.metadata["art_mode"]
+            values = self.metadata if metadata is None else metadata
+            cover_path = values["cover"]
+            md5 = values["md5"]
+            art_mode = values["art_mode"]
         image: Optional[Image.Image] = None
         if cover_path:
             try:
@@ -94,13 +106,25 @@ class DisplayRenderingMixin:
         return image, cover_path, md5, art_mode
 
     def _fit_cover(self, img: Image.Image) -> Image.Image:
-        """Return ``img`` fitted full-bleed to the whole panel (fill + crop)."""
+        """Fit ``img`` full-bleed to the panel (fill + crop), preserving its mode."""
         return ImageOps.fit(
-            img.convert("RGB"),
+            img,
             (self.width, self.height),
             method=Image.Resampling.LANCZOS,
             centering=(0.5, 0.5),
         )
+
+    def _scale_logo_to_width(self, img: Image.Image) -> Image.Image:
+        """Scale a station logo to panel width, cropping only vertical overflow.
+
+        Keep the whole horizontal extent and preserve aspect ratio. Crop tall
+        images before resizing so extreme aspect ratios cannot allocate an
+        oversized intermediate image on the appliance.
+        """
+        height = max(1, round(img.height * self.width / img.width))
+        if height > self.height:
+            return self._fit_cover(img)
+        return img.resize((self.width, height), Image.Resampling.LANCZOS)
 
     def _radio_backdrop(self, img: Optional[Image.Image]) -> Image.Image:
         """Build the radio-mode full-bleed backdrop for a station ``img``.
@@ -123,12 +147,7 @@ class DisplayRenderingMixin:
 
         if img is not None:
             blur = (
-                ImageOps.fit(
-                    img,
-                    (self.width, self.height),
-                    method=Image.Resampling.LANCZOS,
-                    centering=(0.5, 0.5),
-                )
+                self._fit_cover(img)
                 .convert("RGB")
                 .filter(ImageFilter.GaussianBlur(self.theme.backdrop_blur))
             )
@@ -136,9 +155,9 @@ class DisplayRenderingMixin:
         return backdrop
 
     def _scale_logo_to_box(self, img: Image.Image) -> Image.Image:
-        """Scale a station logo to fit the centred safe-area logo box.
+        """Scale a fallback tile to fit the centred safe-area logo box.
 
-        Preserves aspect ratio and upscales small logos so they are crisp and
+        Preserves aspect ratio and upscales small tiles so they are crisp and
         prominent instead of a tiny stretched 160x120 tile.
         """
         box_w = max(1, int(self.logo_box.w * 0.9))
@@ -149,7 +168,7 @@ class DisplayRenderingMixin:
         nh = max(1, int(oh * scale))
         return img.resize((nw, nh), Image.Resampling.LANCZOS)
 
-    def _fallback_logo(self) -> Image.Image:
+    def _fallback_logo(self, metadata: Any = None) -> Image.Image:
         """Render a placeholder art tile for a source with no cover/logo.
 
         For the Bluetooth source (which never carries cover art) this is a
@@ -161,17 +180,17 @@ class DisplayRenderingMixin:
         (Workstream 6.3): a logoless radio station shows its initials.
 
         Uses the raw station name and a bold font sized to the tile so the
-        initials are prominent. Returned RGBA so ``_build_art_layer`` treats it
-        exactly like a real station logo (dominant-colour backdrop + centred
-        paste). Deterministic in the name/source, so it never invalidates the
-        cache.
+        initials are prominent. Returned RGBA so ``_build_art_layer`` can paste
+        it centred over a dominant-colour backdrop, preserving its alpha.
+        Deterministic in the name/source, so it never invalidates the cache.
 
         Returns:
             An RGBA tile sized to the safe-area logo box.
         """
         with self._state_lock:
-            name = self.metadata.get("raw_name", "") or ""
-            source = self.metadata.get("source", "") or ""
+            values = self.metadata if metadata is None else metadata
+            name = values.get("raw_name", "") or ""
+            source = values.get("source", "") or ""
         size = max(1, min(self.logo_box.w, self.logo_box.h))
         if source == "bluetooth":
             return logo_fallback.render_bluetooth_tile(size, glyph_color=self.theme.text_color)
@@ -187,30 +206,44 @@ class DisplayRenderingMixin:
             name, size, tile_font, text_color=self.theme.text_color
         )
 
-    def _build_art_layer(self) -> Image.Image:
+    def _build_art_layer(self, metadata: Any = None) -> Image.Image:
         """Compose (and cache) the static art layer: background + art + scrims.
 
-        This is everything on the frame *except* the text rows: the full-bleed
-        cover or the radio backdrop with its centred logo, then the darkened
-        top/bottom chrome bands. The cache also includes source/name because a
-        missing image generates a source-specific glyph or station initials.
+        This is everything on the frame *except* the text rows: a full-bleed
+        cover, or a branded backdrop with a width-fitted station logo or centred
+        fallback tile, then the darkened top/bottom chrome bands. The cache also
+        includes source/name because a missing image generates a source glyph
+        or station initials.
         """
-        img, cover_path, md5, art_mode = self._open_cover()
         with self._state_lock:
-            source = self.metadata.get("source", "") or ""
-            raw_name = self.metadata.get("raw_name", "") or ""
-        cache_key = (cover_path, md5, art_mode, source, raw_name)
-        if cache_key == self._art_cache_key and self._art_layer is not None:
-            return self._art_layer
+            values = dict(self.metadata) if metadata is None else metadata
+            source = values.get("source", "") or ""
+            raw_name = values.get("raw_name", "") or ""
+            cache_key = (
+                values["cover"],
+                values["md5"],
+                values["art_mode"],
+                source,
+                raw_name,
+            )
+            if cache_key == self._art_cache_key and self._art_layer is not None:
+                return self._art_layer
+        img, cover_path, md5, art_mode = self._open_cover(values)
 
         if art_mode == "cover" and img is not None:
-            art = self._fit_cover(img)
+            # Convert before fitting to retain the existing cover pixels.
+            art = self._fit_cover(img.convert("RGB"))
+        elif img is not None:
+            # Station logos fill the width without cropping their sides. Centre
+            # them on the whole panel, not in the gap above the metadata; the
+            # branded backdrop fills above/below and any transparent areas.
+            art = self._radio_backdrop(img)
+            logo = self._scale_logo_to_width(img)
+            art.paste(logo, (0, (self.height - logo.height) // 2), logo)
         else:
-            # Radio mode. When the station has no usable logo, synthesise a
-            # branded initials tile from its name (Workstream 6.3) so the
-            # backdrop has something to sample and the centre is not empty.
-            if img is None:
-                img = self._fallback_logo()
+            # No usable image: keep source glyphs and station initials centred
+            # in the safe-area box rather than cropping these fallback tiles.
+            img = self._fallback_logo(values)
             art = self._radio_backdrop(img)
             if img is not None:
                 logo = self._scale_logo_to_box(img)
@@ -247,11 +280,27 @@ class DisplayRenderingMixin:
             # _render_frame composites this window.
             if self._art_layer is not None and self.theme.crossfade_ms > 0:
                 self._transient.start_crossfade(self._art_layer, self.theme.crossfade_ms / 1000.0)
+                self._fade_from_id = self._background_id
+            else:
+                self._fade_from_id = ""
+            # Immutable byte assets remain separate from the scene. Keep only
+            # current and outgoing backgrounds; callers recording a scene copy
+            # this bounded map. Transport/longer retention is Step 6.
+            pixels = art.tobytes()
+            self._background_id = "background:" + hashlib.sha256(pixels).hexdigest()
+            self._prepared_assets = {
+                key: value
+                for key, value in self._prepared_assets.items()
+                if key == self._fade_from_id
+            }
+            self._prepared_assets[self._background_id] = pixels
             self._art_cache_key = cache_key
             self._art_layer = art
         return art
 
-    def _draw_status_strip(self, draw: ImageDraw.ImageDraw) -> None:
+    def _draw_status_strip(
+        self, draw: ImageDraw.ImageDraw, scene: Optional[Scene] = None, now: float = 0.0
+    ) -> None:
         """Draw the top-band status strip: source badge, clock, play/pause.
 
         On the rectangular ST7789 the three widgets share one row inside
@@ -267,12 +316,14 @@ class DisplayRenderingMixin:
             draw: Draw context bound to the full frame image.
         """
         if self.shape == "round":
-            self._draw_status_strip_round(draw)
+            self._draw_status_strip_round(draw, scene)
             return
-        with self._state_lock:
-            source = self.metadata["source"]
-            art_mode = self.metadata["art_mode"]
-            playing = self.metadata["state"]
+        if scene is None:
+            with self._state_lock:
+                label = textformat.source_label(self.metadata["source"], self.metadata["art_mode"])
+                playing = self.metadata["state"]
+        else:
+            label, playing = scene.source_label, scene.playing
         band = self.layout.top_band
         # Chrome anchors start from the inner (never-cornered) region of the top
         # band, then spread outward by ``clock_spacing`` px on each side so the
@@ -287,7 +338,6 @@ class DisplayRenderingMixin:
         right_edge = min(safe.right - 2, top_inner.right - 2 + clock_spacing)
 
         # Source badge (left) — a rounded pill with small bold uppercase label.
-        label = textformat.source_label(source, art_mode)
         lw, lh, ltop = self._measure(label, self.font_small)
         pad_x, pad_y = 7, 3
         pill_w = lw + 2 * pad_x
@@ -317,7 +367,7 @@ class DisplayRenderingMixin:
         # Clock (centre) — HH:MM, small bold with a shadow. Centre it in the gap
         # between the badge and the glyph so it never overlaps either, even for
         # the wider "SPOTIFY"/"AIRPLAY" labels on the narrow panel.
-        clock = datetime.now().strftime("%H:%M")
+        clock = (datetime.now() if scene is None else scene.wall_clock.at(now)).strftime("%H:%M")
         cw, ch, ctop = self._measure(clock, self.font_clock_status)
         gap_left = badge_right + 6
         gap_right = gx - 6
@@ -328,7 +378,9 @@ class DisplayRenderingMixin:
         )
         draw.text((cxp, cyp), clock, font=self.font_clock_status, fill=text_color)
 
-    def _draw_status_strip_round(self, draw: ImageDraw.ImageDraw) -> None:
+    def _draw_status_strip_round(
+        self, draw: ImageDraw.ImageDraw, scene: Optional[Scene] = None
+    ) -> None:
         """Draw the round-panel status strip: the active source, centred at top.
 
         The round GC9A01 layout drops the dark top bar, the clock, and the
@@ -342,25 +394,33 @@ class DisplayRenderingMixin:
         Args:
             draw: Draw context bound to the full 240x240 frame image.
         """
-        with self._state_lock:
-            source = self.metadata["source"]
-            art_mode = self.metadata["art_mode"]
+        if scene is None:
+            with self._state_lock:
+                label = textformat.source_label(self.metadata["source"], self.metadata["art_mode"])
+        else:
+            label = scene.source_label
         band = self.layout.top_band
         text_color = self.theme.text_color
 
         # Active source as plain centred text near the top of the circle.
-        label = textformat.source_label(source, art_mode)
         lw, lh, ltop = self._measure(label, self.font_clock_status)
         lx = (self.width - lw) // 2
         ly = band.cy - lh // 2 - ltop
-        self._draw_text_with_shadow(draw, (lx, ly), label, self.font_clock_status, text_color)
+        self._draw_text_with_shadow(
+            draw,
+            (lx, ly),
+            label,
+            self.font_clock_status,
+            text_color,
+            None if scene is None else scene.top_shadow_alpha,
+        )
 
     def _osd_visible(self) -> bool:
         """Return True while the volume OSD is within its display window."""
         with self._state_lock:
             return self._transient.osd_visible()
 
-    def _draw_volume_osd(self, draw: ImageDraw.ImageDraw) -> None:
+    def _draw_volume_osd(self, draw: ImageDraw.ImageDraw, pct: Optional[int] = None) -> None:
         """Draw the volume OSD across the bottom band (Workstream 4.2).
 
         While visible the OSD replaces the title/artist rows with a labelled
@@ -371,8 +431,9 @@ class DisplayRenderingMixin:
         Args:
             draw: Draw context bound to the full 240x280 frame image.
         """
-        with self._state_lock:
-            pct = self._transient.volume_pct
+        if pct is None:
+            with self._state_lock:
+                pct = self._transient.volume_pct
         band = self.layout.bottom_band
         safe = self.layout.safe
         cy = band.cy
@@ -439,7 +500,7 @@ class DisplayRenderingMixin:
             return (color[0], color[1], color[2], color[3])
         return (color[0], color[1], color[2], 255)
 
-    def _draw_volume_osd_round(self, draw: ImageDraw.ImageDraw) -> None:
+    def _draw_volume_osd_round(self, draw: ImageDraw.ImageDraw, pct: Optional[int] = None) -> None:
         """Draw the round-panel volume OSD as a ring gauge (Step 5.2 / Step 6).
 
         The circular GC9A01 replaces the horizontal bar with an arc/ring gauge
@@ -456,8 +517,9 @@ class DisplayRenderingMixin:
         Args:
             draw: Draw context bound to the full 240x240 frame image.
         """
-        with self._state_lock:
-            pct = self._transient.volume_pct
+        if pct is None:
+            with self._state_lock:
+                pct = self._transient.volume_pct
         cx, cy, radius = self._round_center_radius()
 
         # Ring geometry: an inset arc so the thick stroke stays clear of the

@@ -249,8 +249,11 @@ when you need to debug.
   (`lib/spotify_service/`); shairport-sync `log_verbosity = 0`
   (`lib/airplay_service/airplay.conf`).
 - **Python app log level is `ERROR`.** `S90radio` exports
-  `RADIO_LOG_LEVEL=ERROR`; the app's own log lines go to the tty the supervisor
-  runs under, not to a file.
+  `RADIO_LOG_LEVEL=ERROR`; bounded diagnostics go to `/tmp/radio-app.log`
+  (128 KiB plus one rotated file). Recovery events go to
+  `/tmp/radio-supervisor.log` (64 KiB plus one rotated file). Native crashes
+  and pre-recovery thread stacks go to `/tmp/radio-trace.log`, with the previous
+  run retained as `.1`. All are volatile; copy them before rebooting.
 - **WiFi (`S41wlan`) → `/tmp/S41wlan.log`** by default; the file disappears on reboot.
 - **Bluetooth (`S42bluetooth`) → `/dev/null`** by default (override with
   `S42BLUETOOTH_LOG=/tmp/S42bluetooth.log` to watch pairing-mode transitions).
@@ -335,7 +338,7 @@ shairport-sync `log_verbosity = 1..3` in `lib/airplay_service/airplay.conf`.
 ### Enable logging under the service (survives until you revert)
 
 To keep logging on while the app runs as the normal service, add the env vars
-to the supervisor block in `/etc/init.d/S90radio` (the `cat > "$WRAP"` heredoc),
+to the `start` branch in `/etc/init.d/S90radio`,
 next to the existing `export RADIO_LOG_LEVEL=...` line, then
 `/etc/init.d/S90radio restart`:
 
@@ -614,25 +617,26 @@ PiSonic is an appliance: it must never stay unusable. Recovery is layered,
 fastest first, so a cheap targeted restart is tried before a full reboot:
 
 1. **App crash** — `radio.py` exits (uncaught exception, OOM kill, `SIGSEGV`).
-   `S90radio`'s supervisor loop restarts it with **exponential backoff**
+   `S90radio` launches `lib/appliance_supervisor.py`, which restarts it with **exponential backoff**
    (3 → 6 → 12 → … → 60 s cap, reset to 3 s after any run that stays up ≥ 60 s),
    so a deterministic crash cannot become a tight, CPU-burning restart loop.
    Before each (re)launch the supervisor also **reaps orphaned media backends**
    (`nqptp`, `shairport-sync`, `go-librespot`) the previous instance may have
    left behind, so duplicates never accumulate.
-2. **App freeze (hung but alive)** — a wedged D-Bus/ALSA/SPI/HTTP call inside
-   the metadata loop keeps the process alive but stops it doing anything. The
-   plain crash loop never sees this. `radio.py` refreshes a heartbeat file
-   (`/tmp/radio.alive`, `[watchdog]` in `radio.conf`; env override
-   `RADIO_HEARTBEAT_FILE`) on **every** metadata-loop iteration; the
-   **freeze-watcher** companion in `S90radio` kills the frozen process when the
-   heartbeat is stale for `RADIO_HEARTBEAT_TIMEOUT` seconds (default 30, ≈10× the
-   3 s loop), which then triggers case 1. Both the freeze-watcher and the
-   `stop`/`restart` path kill **only the supervised player's process group**
-   (the supervisor wrapper recorded in `/run/radio.pid` plus its `radio.py`
-   child), never `killall python3`, so the separate `S80radio-web` service is
-   left untouched. The media backends (`shairport-sync`, `nqptp`,
-   `go-librespot`) are still reaped by name because they have no other owner.
+2. **App freeze or worker failure** — an independent health monitor feeds
+   `/tmp/radio.alive` only while metadata, ADC, display and control workers are
+   alive and making progress. Intentional idle/standby waits are healthy. A
+   stalled worker (default `RADIO_WORKER_TIMEOUT=20` seconds) or a dead worker
+   latches failure and stops the heartbeat. The supervisor detects no heartbeat
+   changes for `RADIO_HEARTBEAT_TIMEOUT` seconds (default 30), requests
+   `SIGUSR1` thread stacks, and terminates only the player's separate process
+   group, escalating to `SIGKILL` if necessary. `/run/radio.pid` identifies the
+   supervisor; `/run/radio-player.pid` identifies the player. The supervisor
+   survives recovery, and the separate web/helper services are left untouched.
+   Missing initial heartbeats are bounded by `RADIO_STARTUP_TIMEOUT` (default
+   90 seconds). Ages are monotonic and unaffected by NTP clock corrections.
+   MPD commands have a two-second timeout. Media backends are still reaped by
+   name because they have no other legitimate owner.
 3. **Whole-system hang** — a kernel lockup, stuck SD/I-O path or wedged WiFi
    driver that also takes the userspace supervisors down. `S14watchdog` arms the
    **BCM2835 hardware watchdog** via the BusyBox `watchdog` applet
@@ -640,6 +644,8 @@ fastest first, so a cheap targeted restart is tried before a full reboot:
    `/dev/watchdog`, the SoC **hard-resets** the board after ~60 s. A clean
    `stop`/shutdown magic-closes the device so a normal reboot never triggers a
    reset.
+   This watchdog does not check application health: a runnable watchdog process
+   continues feeding it even when the application is unhealthy.
 
 **Memory pressure.** `S13zram` sets up a compressed RAM swap device (default
 192 MB, `zstd`) so the kernel can page out cold pages instead of OOM-killing a
@@ -654,14 +660,15 @@ Quick on-target checks:
 ```sh
 ls -l /dev/watchdog          # present -> hardware watchdog available
 cat /proc/swaps              # shows /dev/zram0 as swap
-cat /tmp/radio.alive         # heartbeat file (mtime advances every ~3 s)
+cat /tmp/radio.alive         # heartbeat file (mtime advances every ~2 s)
 # Simulate a crash: kill radio.py; the supervisor restarts it within the
 # backoff window. (Target radio.py specifically — do not "killall python3",
 # which would also take down the S80radio-web service.)
-kill "$(pgrep -f radio.py)"
-# Simulate a freeze: pause the app; the freeze-watcher kills+restarts it
+kill "$(cat /run/radio-player.pid)"
+# Simulate a freeze: pause the app; the supervisor kills+restarts it
 # after RADIO_HEARTBEAT_TIMEOUT.
-kill -STOP "$(pgrep -f radio.py)"
+kill -STOP "$(cat /run/radio-player.pid)"
+tail -n 40 /tmp/radio-supervisor.log
 ```
 
 

@@ -34,10 +34,16 @@ appear in the Logo dropdown.
 
 ## How a logo becomes screen art
 
-A logo only appears in **radio mode** — i.e. when an internet-radio (MPD) station
-is playing. Spotify/AirPlay instead show their real album cover full-bleed
-(that is the `cover` art mode, chosen per source in
-[`radio.py`](../radio.py); `art_mode` is deliberately *not* themeable).
+A station logo appears in **radio mode** — i.e. when an internet-radio (MPD)
+station is playing. Its image is scaled to the **full screen width**, preserving
+its aspect ratio without cropping the sides, and centred vertically on the
+whole panel. Any space above and below is filled with a logo-colored backdrop.
+A square logo becomes 240×240 on the rectangular 240×280 ST7789, leaving 20px
+of backdrop above and below; on the round 240×240 GC9A01 it fills the square
+frame. Logos extend behind the status and metadata text rather than being
+restricted to the gap between them. Radio still uses `art_mode="radio"`
+to interpret stream metadata; Spotify/AirPlay use `cover` mode (chosen per source
+in [`radio.py`](../radio.py); `art_mode` is deliberately *not* themeable).
 
 The path from `stations.conf` to pixels:
 
@@ -52,41 +58,51 @@ The path from `stations.conf` to pixels:
    builds a cached "art layer":
    - `_open_cover()` loads the logo as RGBA (a missing/unreadable file degrades
      gracefully — see the fallback below).
-   - `_radio_backdrop()` samples the logo's **dominant colour over its opaque
-     pixels** and paints a full-screen vertical gradient from it, then blends in
-     a blurred, enlarged copy of the logo so the background reads as *branded*
-     rather than flat.
-   - `_scale_logo_to_box()` fits the logo (aspect-preserved, up to ~90% of the
-     centred safe-area box) and pastes it in the middle using its own alpha.
-   - Darkened top/bottom "scrim" bands are applied so the status strip and the
-     title/artist text stay legible over any art.
+   - `_radio_backdrop()` samples the logo's dominant
+     colour over its opaque pixels and paints a full-screen vertical gradient,
+     softened with a blurred copy of the logo.
+   - `_scale_logo_to_width()` scales the logo to the **panel width** and pastes
+     it over that backdrop, centred vertically and using its own alpha. The
+     backdrop remains visible above/below shorter logos and in transparent areas.
+     Tall logos are cropped vertically if necessary; their sides are not cropped.
+     Spotify/AirPlay album covers still use `_fit_cover()` to fill and centrally
+     crop to the whole panel, unchanged.
+   - Darkened top/bottom "scrim" bands keep the text legible on the rectangular
+     panel. The round panel instead uses adaptive text shadows without bars.
+     Text positions, scrolling, and artwork crossfades are unchanged.
 
 ### Why the backdrop is derived from the logo — and kept darker than it
 
-Because the backdrop colour is **sampled from the logo itself**, a naive
+Station logos and generated fallback tiles use a branded backdrop.
+Because its colour is **sampled from the logo itself**, a naive
 gradient at the same brightness as the logo makes the logo melt into the
 background — most station logos are bright, so a bright wash around a bright tile
 has almost no edge contrast. PiSonic therefore builds the backdrop
-**deliberately darker than the (usually bright) logo**, so the centred tile
-stands out. This is tunable (see [Customizing the backdrop](#customizing-the-backdrop-via-ui)).
+**deliberately darker than the (usually bright) logo**, so the art stands out.
+Width-fitted logos reveal this backdrop above/below and through transparency.
+This is tunable (see
+[Customizing the backdrop](#customizing-the-backdrop-via-ui)).
 
 ## Preparing a good logo
 
-The display fits each logo into a centred box and samples it for the backdrop
-colour, so the following renders best:
+The display scales each logo to the panel width, so the
+following renders best:
 
 - **Format:** PNG (RGBA). A JPEG works too — the app converts to RGBA on load —
   but the `logo=` filename should still match the file you drop in.
 - **Shape/size:** **square-ish and no larger than ~512×512.** The shipped logos
-  are 512×512; that is a good template. Small logos are upscaled to fill the box,
-  so start from something reasonably crisp.
+  are 512×512; that is a good template. Small logos are upscaled to fill the
+  screen width, so start from something reasonably crisp. Square logos keep
+  their full image on the rectangular panel. **Keep important lettering and
+  symbols away from the edges:** tall logos may lose their top/bottom to
+  cropping, the round bezel hides the corners, and text overlays the lower art.
 - **Background — this is the contrast lever:** an **opaque, solid brand-colour
   tile** (like the Deutschlandfunk and MDR tiles that ship) reads best, because
   the tile carries its own internal contrast (e.g. white lettering on a colour
-  block) *and* gives a clean colour for the backdrop to sample. A **transparent
-  wordmark** (just the letters, transparent around them) is the classic failure
-  case: the backdrop is sampled from those same letter pixels, so the wash ends
-  up the same hue as the letters and the logo washes out. If you only have a
+  block). A **transparent wordmark** (just the letters, transparent around them)
+  can be harder to read: the backdrop is sampled from those same letter pixels,
+  so the wash ends
+  up a similar hue to the letters and can reduce contrast. If you only have a
   transparent wordmark, place it on a solid brand-colour square before saving.
 
 A handy way to normalize an arbitrary image onto a square, opaque tile (Pillow,
@@ -146,6 +162,10 @@ stays valid. This means you can add a station first and drop in a real logo
 later. (All shipped presets have a real logo, so the tile is only seen for
 user-added logo-less stations.)
 
+Unlike real station images, fallback tiles remain centred in the safe-area box
+between the status and metadata zones; they are not enlarged and cropped to
+fill the panel. This also applies to unreadable logo files.
+
 The **Bluetooth** and **USB Audio** sources are special cases of the same
 fallback: they never carry cover art, so instead of name-derived initials they
 render a fixed source glyph on a muted-colour tile, keyed off the active source
@@ -168,8 +188,10 @@ script and re-commit the PNGs whenever a source SVG changes.
 
 The PiSonic backdrop is themeable through the optional `[ui]` section of
 [`lib/display/display.conf`](../lib/display/display.conf).
-Every key is optional; leaving it out keeps the shipped default. The keys that
-affect the logo/backdrop:
+Every key is optional; leaving it out keeps the shipped default. The keys below
+affect the backdrop visible above/below logos, through transparent areas, and
+around generated fallback tiles. `scrim_opacity` controls the rectangular
+panel's text-band darkening over any art.
 
 | Key | Default | Effect |
 | --- | --- | --- |
@@ -211,5 +233,3 @@ stations' assets. See [`assets.md`](assets.md) for provenance and checksums.
 - [`stations.md`](stations.md) — add/edit the preset stations and button order.
 - [`assets.md`](assets.md) — vendored-asset policy, provenance, licensing, checksums.
 - [`display-test.md`](display-test.md) — standalone display smoke test.
-
-

@@ -261,8 +261,12 @@ def test_operational_summary_is_packaged_and_records_recovery_boundaries():
     assert "radio_web.operational_summary" in operational
     assert "record boot" in operational
     assert "record clean-shutdown" in operational
-    assert "heartbeat_timeout" in radio
-    assert "operational_summary restart" in radio
+    supervisor = (
+        Path(__file__).resolve().parents[1] / "lib" / "appliance_supervisor.py"
+    ).read_text(encoding="utf-8")
+    assert "appliance_supervisor.py" in radio
+    assert "heartbeat_timeout" in supervisor
+    assert "radio_web.operational_summary" in supervisor
     assert "S15operational-summary" in post_build
 
 

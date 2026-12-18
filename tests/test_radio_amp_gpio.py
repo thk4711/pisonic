@@ -10,6 +10,19 @@ import threading
 import types
 from unittest import mock
 
+import pytest
+from control_state import ControlState
+
+_controllers = []
+
+
+@pytest.fixture(autouse=True)
+def close_controllers():
+    yield
+    for controller in _controllers:
+        assert controller._dispatcher.close()
+    _controllers.clear()
+
 
 def _import_radio(monkeypatch):
     """Import the controller without loading the Raspberry Pi display driver."""
@@ -27,7 +40,17 @@ def _controller(monkeypatch, config):
     radio = _import_radio(monkeypatch)
     controller = radio.RadioController.__new__(radio.RadioController)
     controller._state_lock = threading.RLock()
+    controller.control_state = ControlState(volume=25)
+    controller.max_volume = 100
+    controller.source_flags = {"internet_radio": True}
+    controller.alsa_controller = mock.Mock()
+    controller.alsa_controller.set_volume.return_value = True
+    controller.mpd = mock.Mock()
+    controller.mpd.stations = []
+    controller._write_status_snapshot = mock.Mock()
     controller.config = config
+    controller._initialize_controls()
+    _controllers.append(controller)
     return radio, controller
 
 
@@ -67,6 +90,8 @@ class TestAmpGpioGuards:
         c.power_switch = False
         c.display = mock.Mock()
         c.active_service = mock.Mock()
+        c.active_service.set_play_state.return_value = True
+        c.services = [{"name": "spotify", "service": c.active_service, "state": False}]
         c.update_metadata = mock.Mock()
         radio.GPIO.output.reset_mock()
         c.handle_switch_state_change(1, True)
@@ -78,6 +103,8 @@ class TestAmpGpioGuards:
         c.power_switch = False
         c.display = mock.Mock()
         c.active_service = mock.Mock()
+        c.active_service.set_play_state.return_value = True
+        c.services = [{"name": "spotify", "service": c.active_service, "state": False}]
         c.update_metadata = mock.Mock()
         radio.GPIO.output.reset_mock()
         c.handle_switch_state_change(1, True)

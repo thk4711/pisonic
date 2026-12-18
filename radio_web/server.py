@@ -26,7 +26,7 @@ import struct
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import (
@@ -38,6 +38,9 @@ from . import (
     firmware_authorization,
     firmware_tracking,
     firmware_upload,
+    remote_protocol,
+    remote_read_model,
+    route_remote,
     routes,
 )
 
@@ -201,7 +204,8 @@ class Handler(BaseHTTPRequestHandler):
         payload = body if isinstance(body, (bytes, bytearray)) else body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(payload)))
+        if status != 304:
+            self.send_header("Content-Length", str(len(payload)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -376,6 +380,10 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, "tracking_status", "Update status available.", update=status)
 
     def _handle(self, method: str) -> None:
+        path = urlsplit(self.path).path
+        if path == remote_protocol.PREFIX or path.startswith(remote_protocol.PREFIX + "/"):
+            self._handle_remote(method, path)
+            return
         try:
             path = urlsplit(self.path).path
             if method == "POST" and path == "/firmware/upload":
@@ -423,6 +431,71 @@ class Handler(BaseHTTPRequestHandler):
                     )
             except BrokenPipeError, ConnectionResetError, OSError:
                 pass
+
+    def _handle_remote(self, method: str, path: str) -> None:
+        """Bound v2 admission and framing before buffering or parsing any body."""
+        if not route_remote.REQUESTS.take():
+            self.close_connection = True
+            self._send(*route_remote.error("rate_limited"))
+            return
+        slots = route_remote.slots(path)
+        if not slots.acquire(blocking=False):
+            self.close_connection = True
+            self._send(*route_remote.error("busy"))
+            return
+        try:
+            self.connection.settimeout(2.0)
+            lengths = self.headers.get_all("Content-Length", failobj=[])
+            if self.headers.get("Transfer-Encoding") is not None or len(lengths) > 1:
+                raise remote_protocol.ProtocolError()
+            if lengths and (not lengths[0].isascii() or not lengths[0].isdigit()):
+                raise remote_protocol.ProtocolError()
+            length = int(lengths[0]) if lengths else 0
+            if length > remote_protocol.BODY_LIMIT:
+                raise remote_protocol.ProtocolError("request_too_large")
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise remote_protocol.ProtocolError()
+            content_types = self.headers.get_all("Content-Type", failobj=[])
+            media_type = (
+                content_types[0].split(";", 1)[0].strip().lower() if len(content_types) == 1 else ""
+            )
+            # Do not parse admin cookies or form/multipart bodies on this API.
+            raw_query = urlsplit(self.path).query
+            query = {}
+            if raw_query:
+                try:
+                    parsed = parse_qs(
+                        raw_query, keep_blank_values=True, strict_parsing=True, max_num_fields=2
+                    )
+                except ValueError as exc:
+                    raise remote_protocol.ProtocolError() from exc
+                if any(len(values) != 1 for values in parsed.values()):
+                    raise remote_protocol.ProtocolError()
+                query = {key: values[0] for key, values in parsed.items()}
+            req = routes.Request(
+                method=method,
+                path=path,
+                body=body,
+                media_type=media_type,
+                query=query,
+                remote_model=cast(_Server, self.server).remote_model,
+                remote_cancel=cast(_Server, self.server).remote_cancel,
+                if_none_match=self.headers.get("If-None-Match", ""),
+            )
+            self.connection.settimeout(REQUEST_TIMEOUT)
+            self._send(*route_remote.resolve(req))
+        except remote_protocol.ProtocolError as exc:
+            self.close_connection = True
+            self._send(*route_remote.error(exc.code))
+        except OSError, TimeoutError:
+            self.close_connection = True
+        except Exception:
+            logger.exception("Remote HTTP request failed")
+            self.close_connection = True
+            self._send(*route_remote.error("internal_error"))
+        finally:
+            slots.release()
 
     def _handle_adc_websocket(self, req: routes.Request) -> None:
         """Upgrade an authenticated same-origin request and stream ADC JSON."""
@@ -483,6 +556,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self) -> None:  # noqa: N802
         self._handle("OPTIONS")
 
+    def _unsupported_remote_method(self) -> None:
+        path = urlsplit(self.path).path
+        if path == remote_protocol.PREFIX or path.startswith(remote_protocol.PREFIX + "/"):
+            self._handle(self.command)
+        else:
+            self.send_error(501, "Unsupported method")
+
+    do_PUT = _unsupported_remote_method
+    do_PATCH = _unsupported_remote_method
+    do_DELETE = _unsupported_remote_method
+    do_TRACE = _unsupported_remote_method
+
 
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
@@ -491,17 +576,49 @@ class _Server(ThreadingHTTPServer):
     timeout = REQUEST_TIMEOUT
 
     def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
+        model = kwargs.pop("remote_model", None)
+        # Bound connections before header parsing/thread creation as well as the
+        # smaller v2 body/dispatch pool. Slow headers must not exhaust RAM.
+        self._connection_slots = threading.BoundedSemaphore(32)
+        self.remote_model = model or remote_read_model.ReadModel()
+        self._owns_remote_model = model is None
+        self.remote_cancel = threading.Event()
         self._lan_listener: Optional["_LanListener"] = None
         self._lan_stop: Optional[threading.Event] = None
         self._lan_thread: Optional[threading.Thread] = None
+        # TCPServer closes itself if bind/activation fails; lifecycle fields
+        # must already exist for our server_close override on that path.
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address) -> None:
+        if not self._connection_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._connection_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._connection_slots.release()
 
     def finish_request(self, request, client_address) -> None:  # type: ignore[override]
         request.settimeout(REQUEST_TIMEOUT)
         super().finish_request(request, client_address)
 
+    def shutdown(self) -> None:
+        self.remote_cancel.set()
+        self.remote_model.wake()
+        super().shutdown()
+
     def server_close(self) -> None:
         """Close this server and any LAN monitor owned by the loopback server."""
+        self.remote_cancel.set()
+        self.remote_model.wake()
         if self._lan_stop is not None:
             self._lan_stop.set()
         if self._lan_thread is not None:
@@ -511,6 +628,8 @@ class _Server(ThreadingHTTPServer):
         self._lan_listener = None
         self._lan_stop = None
         self._lan_thread = None
+        if self._owns_remote_model:
+            self.remote_model.close()
         super().server_close()
 
 
@@ -522,8 +641,9 @@ class _LanListener:
     later DHCP/static-IP change without broadening the bind to ``0.0.0.0``.
     """
 
-    def __init__(self, port: int) -> None:
+    def __init__(self, port: int, remote_model=None) -> None:
         self.port = port
+        self.remote_model = remote_model
         self.address: Optional[str] = None
         self.server: Optional[_Server] = None
         self.thread: Optional[threading.Thread] = None
@@ -542,7 +662,10 @@ class _LanListener:
                 return
 
             try:
-                lan_server = _Server((desired, self.port), Handler)
+                options = (
+                    {"remote_model": self.remote_model} if self.remote_model is not None else {}
+                )
+                lan_server = _Server((desired, self.port), Handler, **options)
             except OSError as exc:
                 # Keep address unset so the next monitor pass retries this bind.
                 logger.warning("Could not bind %s:%s: %s", desired, self.port, exc)
@@ -595,7 +718,7 @@ def serve(port: int = DEFAULT_PORT, forever: bool = True) -> List[_Server]:
     actual_port = int(loopback.server_address[1])
     logger.info("radio-web listening on 127.0.0.1:%s", actual_port)
 
-    lan_listener = _LanListener(actual_port)
+    lan_listener = _LanListener(actual_port, loopback.remote_model)
     lan_listener.reconcile()
     lan_stop = threading.Event()
     lan_thread = threading.Thread(

@@ -1,11 +1,11 @@
 # display_control.py
 """SPI display controller for the PiSonic now-playing UI.
 
-Rendering architecture (Workstream 1 of the display redesign): a single
-background thread composes **one full frame** from shared state and pushes it
-to the panel with a single write. It transmits **only when the composed frame
-changes or an animation (scrolling text) is active**; when idle it sleeps with
-no SPI traffic. Pushes are throttled to ~20 fps.
+Rendering architecture: a single background thread captures an immutable scene,
+composes one full frame, and pushes it with a single SPI write. Elapsed-time
+motion is independent of composition count. An event/deadline scheduler wakes
+for changes, animations and a periodic self-healing repaint; other identical
+frames are deduplicated. Pushes are throttled to ~20 fps.
 
 The active panel is selected by the ``[display] panel`` key in
 ``display.conf``: ``st7789`` (default, 240×280) or ``gc9a01`` (240×240 round).
@@ -36,15 +36,20 @@ unchanged.
 import logging
 import os
 import threading
+from dataclasses import replace
 from datetime import datetime
-from time import monotonic, sleep
-from typing import Optional, Tuple, TypedDict, Union
+from time import monotonic
+from typing import Mapping, Optional, Tuple, TypedDict, Union
+from uuid import uuid4
 
 import numpy as np
+from appliance_watchdog import WorkerProgress
 from display import compositor, panel_factory, textformat
 from display import layout as layout_mod
 from display import theme as theme_mod
 from display.display_rendering import DisplayRenderingMixin
+from display.motion import Motion, fade_at, position_at
+from display.scene import Overlays, Row, Scene, SceneVersions, WallClock, content_id
 from display.transient_state import TransientState
 from PIL import Image, ImageDraw, ImageFont
 from utilities import MANAGED_CONFIG_DIR, UtilityLibrary
@@ -55,9 +60,8 @@ logger = logging.getLogger(__name__)
 # Target frame cadence for pushes while animating (~20 fps). Idle frames never
 # transmit at all, so this only bounds the busy (scrolling) case.
 _FRAME_INTERVAL = 0.05
-# Force a full self-healing repaint roughly this often (in composed frames) to
-# repair a rare transient SPI/display glitch without every-frame full repaints.
-_SELF_HEAL_FRAMES = 600
+# Force a full self-healing repaint by elapsed time, including static screens.
+_SELF_HEAL_SECONDS = 30.0
 _PROVISION_STATUS_FILE = os.environ.get(
     "RADIO_PROVISIONING_STATUS_FILE", "/data/radio/provisioning-status"
 )
@@ -69,14 +73,13 @@ Color = Tuple[int, int, int]
 class TextRow(TypedDict):
     text: str
     position: int
-    speed: int
-    interval: int
     direction: str
     scrolling: bool
     y: int
     row_h: int
     font: Font
     color: Color
+    motion: Motion
 
 
 class DisplayMetadata(TypedDict):
@@ -102,6 +105,8 @@ class RowSnapshot(TypedDict):
     y: int
     row_h: int
     scrolling: bool
+    viewport: layout_mod.Rect
+    shadow_alpha: int
 
 
 # All display constants (safe-area geometry, typography, colours, motion
@@ -202,6 +207,15 @@ class DisplayController(DisplayRenderingMixin):
         # additionally keep the loop animating (see ``_any_scrolling``).
         self._state_lock = threading.RLock()
         self._dirty = True
+        self._wake = threading.Event()
+        self._scene_versions = SceneVersions()
+        self._remote_sink = None
+        self._server_instance = str(uuid4())
+        self._control_revision = 0
+        self._background_id = ""
+        self._fade_from_id = ""
+        self._prepared_assets: dict[str, bytes] = {}
+        self._row_cache: dict[str, Row] = {}
 
         # Safe-area layout: a full-bleed art layer with darkened top/bottom
         # chrome bands, everything inset from the rounded corners. The two text
@@ -222,8 +236,9 @@ class DisplayController(DisplayRenderingMixin):
         self.artist_row_h = band.h - self.title_row_h
         self.title_y = band.y
         self.name_y = band.y + self.title_row_h
-        # The centred radio-mode logo fits inside the safe area between the
-        # bands (never under the chrome).
+        # Fallback tiles fit inside the safe area between the bands (never
+        # under the chrome); real station logos span the width and covers fill
+        # the panel.
         self.logo_box = layout_mod.Rect(
             self.layout.safe.x,
             self.layout.top_band.bottom,
@@ -231,11 +246,7 @@ class DisplayController(DisplayRenderingMixin):
             self.layout.bottom_band.y - self.layout.top_band.bottom,
         )
 
-        # Metadata for scrolling text. Both rows advance a single pixel per due
-        # step (``speed`` == 1) for smooth motion; ``interval`` is the number of
-        # composed-frame ticks between advances (title every tick, name every
-        # other tick, so the title scrolls twice as fast). ``scrolling`` marks a
-        # row whose text overflows its window and must keep animating.
+        # Motion is measured in pixels/second, independent of composition calls.
         #
         # The two rows are populated from split_artist_title(): ``title`` holds
         # the primary (track) line and ``name`` the secondary (artist/station).
@@ -245,8 +256,7 @@ class DisplayController(DisplayRenderingMixin):
             "title": {
                 "text": " ",
                 "position": 0,
-                "speed": 1,
-                "interval": 1,
+                "motion": Motion(monotonic(), t.title_scroll_pps, 0),
                 "direction": "left",
                 "scrolling": False,
                 "y": self.title_y,
@@ -257,8 +267,7 @@ class DisplayController(DisplayRenderingMixin):
             "name": {
                 "text": " ",
                 "position": 0,
-                "speed": 1,
-                "interval": 2,
+                "motion": Motion(monotonic(), t.artist_scroll_pps, 0),
                 "direction": "left",
                 "scrolling": False,
                 "y": self.name_y,
@@ -336,8 +345,17 @@ class DisplayController(DisplayRenderingMixin):
             self.is_on = True
 
         # Start the single compositor/writer thread.
+        self.progress = WorkerProgress()
         self.update_text_thread = threading.Thread(target=self.update_text, daemon=True)
+        self._stop = threading.Event()
         self.update_text_thread.start()
+
+    def close(self, timeout: float = 2.0) -> bool:
+        """Stop the single SPI writer before the controller releases GPIO."""
+        self._stop.set()
+        self._wake.set()
+        self.update_text_thread.join(timeout)
+        return not self.update_text_thread.is_alive()
 
     @staticmethod
     def _load_font(primary_path: str, fallback_path: str, size: int) -> ImageFont.FreeTypeFont:
@@ -362,6 +380,7 @@ class DisplayController(DisplayRenderingMixin):
             self.is_on = status
             if status:
                 self._dirty = True
+            self._wake.set()
         if status:
             self.disp.bl_DutyCycle(100)
         else:
@@ -382,7 +401,13 @@ class DisplayController(DisplayRenderingMixin):
         pct = max(0, min(100, int(pct)))
         with self._state_lock:
             self._transient.show_volume(pct, self.theme.osd_duration)
+            for key in ("title", "name"):
+                row = self.metadata["title"] if key == "title" else self.metadata["name"]
+                row["motion"] = row["motion"].pause(
+                    self._transient.osd_started_at, self._transient.osd_until
+                )
             self._dirty = True
+            self._wake.set()
 
     def show_toast(self, text: str) -> None:
         """Show a brief centred preset toast naming the selected station.
@@ -400,6 +425,16 @@ class DisplayController(DisplayRenderingMixin):
         with self._state_lock:
             self._transient.show_toast(text, self.theme.toast_duration)
             self._dirty = True
+            self._wake.set()
+
+    def set_control_revision(self, server_instance: str, revision: int) -> None:
+        """Cheap control correlation only; no artwork/backend work on this path."""
+        with self._state_lock:
+            if server_instance == self._server_instance and revision <= self._control_revision:
+                return
+            self._server_instance = server_instance
+            self._control_revision = revision
+            self._wake.set()
 
     def update_metadata(
         self,
@@ -446,14 +481,15 @@ class DisplayController(DisplayRenderingMixin):
                 self._dirty = True
             if state is not None and state != self.metadata["state"]:
                 self.metadata["state"] = state
+                self._transient.mark_activity()
                 self._dirty = True
 
             # Idle-screensaver bookkeeping (4.4): any *playback* keeps the radio
             # "active" and resets the idle timer, so the clock only appears after
             # a stretch of not playing. A fresh metadata push while playing also
             # counts as activity.
-            if self.metadata["state"]:
-                self._transient.mark_activity()
+            # A playing scene cannot idle. Start its idle deadline on transition
+            # to stopped, not on every identical three-second backend poll.
 
             # Recompute the primary/secondary rows whenever the raw inputs or
             # the mode changed (the mode affects the split for radio vs cover).
@@ -472,11 +508,23 @@ class DisplayController(DisplayRenderingMixin):
                         {"text": primary, "position": 0, "direction": "left"}
                     )
                     self._dirty = True
+                    self._reset_motion("title")
                 if secondary != self.metadata["name"]["text"]:
                     self.metadata["name"].update(
                         {"text": secondary, "position": 0, "direction": "left"}
                     )
                     self._dirty = True
+                    self._reset_motion("name")
+            if self._dirty:
+                self._wake.set()
+
+    def _reset_motion(self, key: str) -> None:
+        row = self.metadata["title"] if key == "title" else self.metadata["name"]
+        now = monotonic()
+        row["motion"] = Motion(now, row["motion"].pixels_per_second, 0).pause(
+            now, self._transient.osd_until
+        )
+        self._row_cache.pop(key, None)
 
     def _round_center_radius(self) -> Tuple[int, int, int]:
         """Return the round-panel inscribed-circle ``(cx, cy, radius)``.
@@ -559,7 +607,13 @@ class DisplayController(DisplayRenderingMixin):
         return int(round(frac * 140))
 
     def _draw_text_with_shadow(
-        self, draw: ImageDraw.ImageDraw, pos: Tuple[int, int], text: str, font: Font, fill: Color
+        self,
+        draw: ImageDraw.ImageDraw,
+        pos: Tuple[int, int],
+        text: str,
+        font: Font,
+        fill: Color,
+        shadow_alpha: Optional[int] = None,
     ) -> None:
         """Draw ``text`` with a shadow whose strength adapts to the background.
 
@@ -574,7 +628,7 @@ class DisplayController(DisplayRenderingMixin):
         # Historical 1px drop shadow (kept in all cases as the base layer).
         draw.text((x + 1, y + 1), text, font=font, fill=self.theme.shadow_color)
 
-        alpha = self._shadow_alpha_for(y)
+        alpha = self._shadow_alpha_for(y) if shadow_alpha is None else shadow_alpha
         if alpha > 0:
             # Soft 8-way outline in the shadow colour at the computed alpha. The
             # outline is composited via an RGBA overlay so it stays translucent
@@ -610,32 +664,22 @@ class DisplayController(DisplayRenderingMixin):
         bbox = self._measure_draw.textbbox((0, 0), text, font=font)
         return int(bbox[2] - bbox[0]), int(bbox[3] - bbox[1]), int(bbox[1])
 
-    def _advance_scroll(self, key: str) -> RowSnapshot:
-        """Advance one text row's scroll state and return a render snapshot.
-
-        Called by the compositor thread under ``self._state_lock``. Computes
-        whether the row's text overflows the safe area (and therefore scrolls),
-        advances the 1px-per-due-tick position, bounces direction at the ends,
-        and returns the data :meth:`_draw_row` needs. Mutates ``self.metadata``
-        in place (scrolling flag / position / direction). Each row measures with
-        its own font (the bold title vs the regular artist row).
-
-        Args:
-            key: ``"name"`` or ``"title"``.
-
-        Returns:
-            dict with keys ``text``, ``position``, ``text_width``,
-            ``text_height``, ``text_top``, ``font``, ``color``, ``y``,
-            ``row_h`` and ``scrolling``.
-        """
-        row = self.metadata["name"] if key == "name" else self.metadata["title"]
+    def _scene_row(self, key: str, row: Optional[TextRow] = None) -> Row:
+        """Measure only changed content; motion samples never invalidate assets."""
+        if row is None:
+            row = self.metadata["name"] if key == "name" else self.metadata["title"]
+        cached = self._row_cache.get(key)
+        alpha = self._shadow_alpha_for(row["y"])
+        if (
+            cached is not None
+            and cached.shadow_alpha == alpha
+            and cached.text == (f" {row['text']} " if cached.motion.overflow else row["text"])
+            and cached.color == row["color"]
+        ):
+            return replace(cached, motion=replace(row["motion"], overflow=cached.motion.overflow))
         font = row["font"]
         text = row["text"]
         text_width, text_height, text_top = self._measure(text, font)
-
-        # The available width is the safe-area width on the rectangular panel,
-        # or the inscribed circle's chord at this row on the round panel, so a
-        # row scrolls exactly when its text would otherwise cross that edge.
         if self.shape == "round":
             row_mid = row["y"] + row["row_h"] // 2
             safe_w = max(1, self._chord_at(row_mid))
@@ -643,34 +687,67 @@ class DisplayController(DisplayRenderingMixin):
             safe_w = self.layout.safe.w
         overflow = text_width > safe_w
         if overflow:
-            # Pad so the wrap-around leaves a gap instead of jamming words.
             text = f" {text} "
             text_width, text_height, text_top = self._measure(text, font)
         row["scrolling"] = overflow
+        viewport = layout_mod.Rect((self.width - safe_w) // 2, row["y"], safe_w, row["row_h"])
+        font_name = (
+            "Roboto-Condensed-Bold.ttf" if key == "title" else "Roboto-Condensed-Regular.ttf"
+        )
+        size = self.theme.title_size if key == "title" else self.theme.artist_size
+        motion = replace(row["motion"], overflow=max(0, text_width - safe_w))
+        result = Row(
+            key,
+            text,
+            content_id(
+                "row",
+                (
+                    text,
+                    font_name,
+                    size,
+                    row["color"],
+                    self.theme.shadow_color,
+                    alpha,
+                    text_width,
+                    text_height,
+                    text_top,
+                ),
+            ),
+            viewport,
+            text_width,
+            text_height,
+            text_top,
+            font_name,
+            size,
+            row["color"],
+            alpha,
+            motion,
+        )
+        self._row_cache[key] = result
+        return result
 
-        if overflow:
-            position = row["position"]
-            speed = row["speed"]
-            direction = row["direction"]
-            position += speed if direction == "right" else -speed
-            if position <= safe_w - text_width:
-                direction = "right"
-            elif position >= 0:
-                direction = "left"
-            row["position"] = position
-            row["direction"] = direction
+    def _advance_scroll(self, key: str) -> RowSnapshot:
+        """Compatibility diagnostic: sample motion without advancing its phase."""
+        row = self._scene_row(key)
+        snap = self._row_snapshot(row, monotonic())
+        target = self.metadata["name"] if key == "name" else self.metadata["title"]
+        target["position"] = snap["position"]
+        return snap
 
+    def _row_snapshot(self, row: Row, now: float) -> RowSnapshot:
         return {
-            "text": text,
-            "position": row["position"],
-            "text_width": text_width,
-            "text_height": text_height,
-            "text_top": text_top,
-            "font": font,
-            "color": row["color"],
-            "y": row["y"],
-            "row_h": row["row_h"],
-            "scrolling": overflow,
+            "text": row.text,
+            "position": int(round(position_at(row.motion, now))),
+            "text_width": row.text_width,
+            "text_height": row.text_height,
+            "text_top": row.text_top,
+            "font": self.font_title if row.role == "title" else self.font_artist,
+            "color": row.color,
+            "y": row.viewport.y,
+            "row_h": row.viewport.h,
+            "scrolling": row.motion.overflow > 0,
+            "viewport": row.viewport,
+            "shadow_alpha": row.shadow_alpha,
         }
 
     def _draw_row(self, frame: Image.Image, draw: ImageDraw.ImageDraw, snap: RowSnapshot) -> None:
@@ -704,7 +781,9 @@ class DisplayController(DisplayRenderingMixin):
             # Subtle shadow keeps text legible over the scrim/art. On the round
             # panel the shadow strength additionally adapts to the background
             # luminance so white text stays readable over light artwork.
-            self._draw_text_with_shadow(draw, (text_x, text_y), text, font, snap["color"])
+            self._draw_text_with_shadow(
+                draw, (text_x, text_y), text, font, snap["color"], snap["shadow_alpha"]
+            )
             return
 
         # Scrolling row: render the text (with shadow) onto a copy of the
@@ -713,14 +792,7 @@ class DisplayController(DisplayRenderingMixin):
         # On the round panel the window is clamped to the inscribed circle's
         # chord at this row (centred on the panel) instead of the full square
         # safe area, so scrolling text never crosses the circular edge.
-        if self.shape == "round":
-            row_mid = snap["y"] + snap["row_h"] // 2
-            chord = max(1, self._chord_at(row_mid))
-            rx0 = (self.width - chord) // 2
-            rx1 = rx0 + chord
-        else:
-            safe = self.layout.safe
-            rx0, rx1 = safe.x, safe.right
+        rx0, rx1 = snap["viewport"].x, snap["viewport"].right
         ry0 = snap["y"]
         ry1 = snap["y"] + snap["row_h"]
         base_region = frame.crop((rx0, ry0, rx1, ry1))
@@ -731,7 +803,7 @@ class DisplayController(DisplayRenderingMixin):
         # Adaptive outline (round panel, light art): a soft semi-transparent
         # dark rim around the glyphs, faded in with the background luminance,
         # rendered into the region so it moves with the scrolling text.
-        alpha = self._shadow_alpha_for(snap["y"])
+        alpha = snap["shadow_alpha"]
         if alpha > 0:
             sc = self.theme.shadow_color
             overlay = Image.new("RGBA", text_layer.size, (0, 0, 0, 0))
@@ -772,46 +844,146 @@ class DisplayController(DisplayRenderingMixin):
 
         The preset toast (4.5) is drawn last, on top of everything.
         """
-        if self._screensaver_active():
-            frame = self._render_screensaver()
-        else:
-            frame = self._compose_now_playing()
+        scene = self.snapshot_scene()
+        now = monotonic()
+        frame = self.render_scene(scene, self._prepared_assets, now)
+        with self._state_lock:
+            for row in scene.rows:
+                target = self.metadata["title"] if row.role == "title" else self.metadata["name"]
+                target["position"] = int(round(position_at(row.motion, now)))
+                target["scrolling"] = row.motion.overflow > 0
+        return frame
 
-        if self._toast_visible():
-            self._draw_toast(ImageDraw.Draw(frame))
+    def snapshot_scene(self) -> Scene:
+        """Prepare on the display worker, then publish an immutable presentation.
+
+        This method is not called from the audio-control worker or HTTP. An
+        optional sink enqueues immutable data for the bounded remote publisher.
+        """
+        with self._state_lock:
+            metadata = self.metadata.copy()
+            metadata["title"] = self.metadata["title"].copy()
+            metadata["name"] = self.metadata["name"].copy()
+            transient = self._transient
+            overlays = Overlays(
+                volume=transient.volume_pct,
+                volume_started_at=transient.osd_started_at,
+                volume_until=transient.osd_until,
+                toast=transient.toast_text,
+                toast_started_at=transient.toast_started_at,
+                toast_until=transient.toast_until,
+            )
+            power = self.is_on
+            idle_at = transient.last_activity + self.theme.idle_timeout
+            instance, control_revision = self._server_instance, self._control_revision
+        self._build_art_layer(metadata)
+        now = monotonic()
+        wall = datetime.now().astimezone()
+        offset = wall.utcoffset()
+        with self._state_lock:
+            transient = self._transient
+            if not transient.crossfade_active():
+                transient.clear_crossfade()
+            overlays = replace(
+                overlays,
+                fade_from=self._fade_from_id,
+                fade_started_at=transient.crossfade_started_at,
+                fade_until=transient.crossfade_until,
+            )
+            mode = "off" if not power else "now_playing"
+            scene = Scene(
+                instance,
+                control_revision,
+                0,
+                0,
+                content_id("layout", self.layout),
+                content_id("theme", self.theme),
+                self.layout,
+                self.theme,
+                self.logo_box,
+                self._background_id,
+                (
+                    self._scene_row("title", metadata["title"]),
+                    self._scene_row("name", metadata["name"]),
+                ),
+                metadata["source"],
+                textformat.source_label(metadata["source"], metadata["art_mode"]),
+                metadata["state"],
+                power,
+                180 if self.theme.rotate_180 else 0,
+                mode,
+                idle_at,
+                overlays,
+                WallClock(
+                    now,
+                    wall.isoformat(),
+                    wall.tzname() or "",
+                    int(offset.total_seconds()) if offset else 0,
+                ),
+                self._shadow_alpha_for(self.layout.top_band.y),
+            )
+            published = self._scene_versions.publish(replace(scene, screen_mode=scene.mode_at(now)))
+            sink = self._remote_sink
+        if sink is not None:
+            try:
+                sink(published, self.scene_assets())
+            except Exception:
+                logger.exception("Unable to enqueue remote scene")
+        return published
+
+    def set_remote_sink(self, sink) -> None:
+        """Install an optional bounded enqueue callback, never an encoder."""
+        with self._state_lock:
+            self._remote_sink = sink
+            self._wake.set()
+
+    def scene_assets(self) -> Mapping[str, bytes]:
+        """Immutable RGB bytes for replay and the separate remote asset encoder."""
+        return dict(self._prepared_assets)
+
+    def render_scene(self, scene: Scene, assets: Mapping[str, bytes], now: float) -> Image.Image:
+        """Replay from a scene + prepared assets only, without backend/metadata I/O.
+
+        ``now`` must be mapped to the Pi epoch using the protocol time exchange.
+        A renderer is configured for one layout/theme, including its loaded fonts.
+        Rotation is applied only at the final panel push, as before.
+        """
+        if (
+            scene.layout != self.layout
+            or scene.theme != self.theme
+            or scene.logo_box != self.logo_box
+            or scene.rotation != (180 if self.theme.rotate_180 else 0)
+        ):
+            raise ValueError("Scene requires a renderer with matching layout and theme")
+        mode = scene.mode_at(now)
+        if mode == "off":
+            return Image.new("RGB", (self.width, self.height), "black")
+        if mode == "idle":
+            frame = self._render_screensaver(scene, now)
+        else:
+            frame = Image.frombytes("RGB", (self.width, self.height), assets[scene.background])
+            overlay = scene.overlays
+            progress = fade_at(overlay.fade_started_at, overlay.fade_until, now)
+            if overlay.fade_from and progress < 1:
+                old = Image.frombytes("RGB", frame.size, assets[overlay.fade_from])
+                frame = Image.blend(old, frame, progress)
+            draw = ImageDraw.Draw(frame)
+            self._draw_status_strip(draw, scene, now)
+            if overlay.volume_visible(now):
+                if self.shape == "round":
+                    self._draw_volume_osd_round(draw, overlay.volume)
+                else:
+                    self._draw_volume_osd(draw, overlay.volume)
+            else:
+                for row in scene.rows:
+                    self._draw_row(frame, draw, self._row_snapshot(row, now))
+        if scene.overlays.toast_visible(now):
+            self._draw_toast(ImageDraw.Draw(frame), scene.overlays.toast)
         return frame
 
     def _compose_now_playing(self) -> Image.Image:
-        """Compose the standard now-playing frame (art + chrome + text/OSD)."""
-        art = self._build_art_layer()
-        # Crossfade (4.1): dissolve from the previous art layer to the current
-        # one over the fade window, then fall back to the plain current art.
-        crossfade_ms = self.theme.crossfade_ms
-        with self._state_lock:
-            fade_from = self._transient.crossfade_from
-            t = self._transient.crossfade_progress(crossfade_ms / 1000.0)
-        if fade_from is not None and t is not None:
-            frame = Image.blend(fade_from, art, t)
-        else:
-            if fade_from is not None:
-                with self._state_lock:
-                    self._transient.clear_crossfade()
-            frame = art.copy()
-
-        draw = ImageDraw.Draw(frame)
-        self._draw_status_strip(draw)
-        if self._osd_visible():
-            if self.shape == "round":
-                self._draw_volume_osd_round(draw)
-            else:
-                self._draw_volume_osd(draw)
-        else:
-            with self._state_lock:
-                title_snap = self._advance_scroll("title")
-                name_snap = self._advance_scroll("name")
-            self._draw_row(frame, draw, title_snap)
-            self._draw_row(frame, draw, name_snap)
-        return frame
+        """Compatibility entry point; all composition uses the scene contract."""
+        return self._render_frame()
 
     def _crossfade_active(self) -> bool:
         """Return True while an art-layer crossfade is still in progress."""
@@ -835,7 +1007,7 @@ class DisplayController(DisplayRenderingMixin):
                 return self._transient.idle_elapsed(self.theme.idle_timeout)
             return False
 
-    def _render_screensaver(self) -> Image.Image:
+    def _render_screensaver(self, scene: Optional[Scene] = None, at: float = 0.0) -> Image.Image:
         """Render the idle screensaver: big clock, date and last-source line."""
         arr = compositor.vertical_gradient(
             self.width, self.height, self.theme.idle_bg_top, self.theme.idle_bg_bottom
@@ -843,11 +1015,14 @@ class DisplayController(DisplayRenderingMixin):
         frame = Image.fromarray(arr, "RGB")
         draw = ImageDraw.Draw(frame)
 
-        now = datetime.now()
+        now = datetime.now() if scene is None else scene.wall_clock.at(at)
         clock = now.strftime("%H:%M")
         date = now.strftime("%a %d %b")
-        with self._state_lock:
-            source = textformat.source_label(self.metadata["source"], self.metadata["art_mode"])
+        if scene is None:
+            with self._state_lock:
+                source = textformat.source_label(self.metadata["source"], self.metadata["art_mode"])
+        else:
+            source = scene.source_label
 
         cw, chh, ctop = self._measure(clock, self.font_clock)
         dw, dh, dtop = self._measure(date, self.font_date)
@@ -877,10 +1052,11 @@ class DisplayController(DisplayRenderingMixin):
         )
         return frame
 
-    def _draw_toast(self, draw: ImageDraw.ImageDraw) -> None:
+    def _draw_toast(self, draw: ImageDraw.ImageDraw, text: Optional[str] = None) -> None:
         """Draw the centred preset toast pill over the current frame (4.5)."""
-        with self._state_lock:
-            text = self._transient.toast_text
+        if text is None:
+            with self._state_lock:
+                text = self._transient.toast_text
         if not text:
             return
         tw, th, ttop = self._measure(text, self.font_artist)
@@ -964,80 +1140,53 @@ class DisplayController(DisplayRenderingMixin):
     def _any_scrolling(self) -> bool:
         """Return True if either text row is currently overflow-scrolling."""
         with self._state_lock:
-            return self.metadata["name"]["scrolling"] or self.metadata["title"]["scrolling"]
+            return any(row.motion.overflow > 0 for row in self._row_cache.values())
 
     def update_text(self) -> None:
-        """Compositor loop: the single SPI writer thread.
+        """One SPI writer, event wakeups and absolute animation/deadline waits.
 
-        Recomposes and pushes a full frame only when the content changed
-        (``_dirty``) or an animation is active (a text row is scrolling),
-        throttled to ~20 fps. When the panel is on but nothing is animating and
-        nothing changed, it sleeps without touching the bus (idle = no SPI
-        traffic). A periodic forced repaint self-heals rare transient glitches.
+        Clear wake under the state lock before sampling. A producer that arrives
+        during composition sets it again, so no metadata or shutdown wake is lost.
+        Missed animation frames are skipped, never replayed to catch up.
         """
-        frames = 0
-        tick = 0
-        transient_was_active = False
-        while True:
+        frame_due = monotonic()
+        heal_due = frame_due + _SELF_HEAL_SECONDS
+        next_allowed = frame_due
+        while not self._stop.is_set():
+            self.progress.working()
             with self._state_lock:
+                self._wake.clear()
                 is_on = self.is_on
-            if not is_on:
-                sleep(1)
-                continue
-
-            # The clock in the status strip changes once a minute; flag the
-            # frame dirty when HH:MM rolls over so it refreshes without any
-            # other SPI traffic in between.
-            clock = datetime.now().strftime("%H:%M")
-            if clock != self._last_clock:
-                self._last_clock = clock
-                with self._state_lock:
-                    self._dirty = True
-
-            with self._state_lock:
-                dirty = self._dirty
                 self._dirty = False
-            animating = self._any_scrolling()
-
-            # Transient overlays & motion (Workstream 4). The volume OSD, preset
-            # toast and art crossfade each keep the loop ticking at frame cadence
-            # while active so they appear promptly and animate smoothly; when the
-            # last of them lapses (active -> inactive) we force one more compose
-            # so the underlying now-playing view is restored with no further SPI
-            # traffic (a "timed dirty").
-            osd_visible = self._osd_visible()
-            toast_visible = self._toast_visible()
-            crossfading = self._crossfade_active()
-            transient = osd_visible or toast_visible or crossfading
-            if transient_was_active and not transient:
-                dirty = True
-            transient_was_active = transient
-
-            # Advance the per-row scroll cadence: the title advances every tick,
-            # the name every other tick (its ``interval``). A row that is not
-            # yet marked scrolling still needs one compose to learn it overflows,
-            # which ``dirty`` covers. Text rows are hidden while the OSD is up,
-            # so only advance them when the OSD is not visible.
-            due = dirty
-            if animating and not osd_visible:
-                with self._state_lock:
-                    for key in ("name", "title"):
-                        row = self.metadata["name"] if key == "name" else self.metadata["title"]
-                        if row["scrolling"] and (tick % row.get("interval", 1) == 0):
-                            due = True
-            # A live transient (OSD tracking the knob, toast, crossfade) refreshes
-            # at frame cadence so its animation/value stays current.
-            if transient:
-                due = True
-
-            if due:
-                frames += 1
-                force = frames % _SELF_HEAL_FRAMES == 0
-                self._push_frame(self._render_frame(), force=force)
-
-            tick += 1
-            if (animating and not osd_visible) or dirty or transient:
-                sleep(_FRAME_INTERVAL)
+            if self._stop.is_set():
+                break
+            if not is_on:
+                self.snapshot_scene()
+                self.progress.waiting()
+                self._wake.wait()
+                continue
+            if monotonic() < next_allowed:
+                self._wake.wait(next_allowed - monotonic())
+                continue
+            scene = self.snapshot_scene()
+            now = monotonic()
+            frame = self.render_scene(scene, self._prepared_assets, now)
+            force = now >= heal_due
+            self._push_frame(frame, force=force)
+            next_allowed = now + _FRAME_INTERVAL
+            if force:
+                heal_due = now + _SELF_HEAL_SECONDS
+            after = monotonic()
+            deadlines = [heal_due]
+            event_due = scene.next_deadline(now)
+            if event_due is not None:
+                deadlines.append(event_due)
+            if scene.animating_at(now):
+                # Advance the absolute cadence past work already spent rendering.
+                missed = max(1, int((after - frame_due) / _FRAME_INTERVAL) + 1)
+                frame_due += missed * _FRAME_INTERVAL
+                deadlines.append(frame_due)
             else:
-                # Idle: nothing to draw. Poll the dirty flag gently, no SPI.
-                sleep(0.2)
+                frame_due = after
+            self.progress.waiting()
+            self._wake.wait(max(0.0, min(deadlines) - after))

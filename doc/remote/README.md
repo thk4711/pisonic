@@ -5,21 +5,10 @@ publication. Their contracts are documented here:
 
 - [Control protocol](remote-protocol.md)
 - [Rendering architecture](rendering.md)
-- [Shared scenes](esp32-remote-scenes.md)
-- [Scene and asset transport](esp32-remote-transport.md)
+- [Shared scenes](shared-scenes.md)
+- [Scene and asset transport](scene-transport.md)
 
-These are the authoritative Pi-side contracts. The standalone controller repository
-includes reference copies for firmware development; keep them aligned when changing
-the wire protocol.
-
-ESP32 firmware, builder guides, wiring, tooling and CI now live in the separate
-**pisonic-remote** repository, not in the Pi application or Buildroot image.
-In the sibling checkout layout, its documentation is at
-
-```text
-../pisonic-remote/doc/README.md
-```
-
-No controller checkout or ESP-IDF SDK is needed to build or test this appliance.
+These are the authoritative Pi-side contracts for clients integrating with the
+appliance. The API is disabled by default and is intended only for a trusted LAN.
 
 [Appliance documentation](../README.md)

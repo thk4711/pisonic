@@ -29,11 +29,10 @@ Project documentation index.
 | [adding-a-music-source.md](adding-a-music-source.md) | Adding a new `MusicSource` playback backend. |
 | [assets.md](assets.md) | Asset policy for the vendored UI font and station logos: provenance, licensing, checksums, and replacement. |
 
-## ESP32-S3 remote controller
+## Pi-side remote interface
 
-Controller firmware, build/flash guides and wiring live in the separate
-**pisonic-remote** repository (sibling checkout: `../../pisonic-remote/doc/README.md`).
-See [Pi-side remote contracts](remote/README.md) for the appliance API and rendering.
+See [Pi-side remote contracts](remote/README.md) for the opt-in appliance API,
+shared scenes, asset publication and rendering.
 
 > No 3D-printable case or speaker files are part of this repository — see
 > [hardware.md](hardware.md).

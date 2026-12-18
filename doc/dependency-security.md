@@ -2,7 +2,7 @@
 
 PiSonic's application and host tests target **Python 3.14**, the interpreter
 bundled in the pinned Buildroot image. Old interpreter compatibility is not a
-release requirement. The separate ESP32 firmware uses its SDK-managed tools.
+release requirement.
 
 ## Policy
 

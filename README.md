@@ -170,11 +170,10 @@ Start here depending on what you want to do:
 | Develop or contribute | [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`doc/development.md`](doc/development.md) |
 | Browse all documentation | [`doc/README.md`](doc/README.md) |
 
-### ESP32-S3 remote controller
+### Pi-side remote API
 
-Firmware, builder guides, USB flashing and wiring now live in the separate
-**pisonic-remote** repository (sibling checkout: `../pisonic-remote/doc/README.md`).
-The [Pi-side remote API and rendering contracts](doc/remote/README.md) remain here.
+The opt-in remote-control API, shared scenes and asset publication are documented
+in the [Pi-side remote interface](doc/remote/README.md).
 
 ## License
 

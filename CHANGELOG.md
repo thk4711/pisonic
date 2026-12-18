@@ -16,9 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - go-librespot v0.9.0 source archive SHA-256:
   `9e4e1ab1871267ba5cace600a7b3025681b5177195ce9a246e5c91e63b021328`.
 
-- Extract ESP32 controller firmware, tooling, tests and CI into the standalone
-  `pisonic-remote` repository. Pi remote APIs/rendering remain here, with local
-  contracts under `doc/remote/`. Legacy generated builds are left untouched.
+- Keep Pi remote APIs and rendering contracts under `doc/remote/`.
 
 
 ### Reliability
@@ -50,45 +48,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so stale target packages cannot pass the firmware security gate.
 
 ### Added
-- **ESP32 remote builder guides and USB tools.** Consolidated documentation in
-  `../pisonic-remote/doc/`, with macOS/Linux/Windows setup, rendering and directory
-  explanations, a color-coded reference wiring page, a shared Python build
-  pipeline and guarded auto-detecting USB flashing. The peripheral firmware and
-  actual-board qualification remain incomplete; BLK wiring is conditional.
-- **Native ESP32 remote build foundation.** Separate pinned ESP-IDF v5.5.1
-  diagnostic project, C++ host/Unity tests, Python conformance fixtures,
-  independent build CI and validated single-app USB installation/update artifacts.
-  The ESP32-S3-Zero Mini/ST7789 reference profile is unqualified and has no
-  peripheral GPIO assignments. This is not yet a connected remote; see
-  `../pisonic-remote/README.md` for build evidence and hardware gates.
 - **Bounded Pi presentation transport.** Opt-in v2 scene, long-poll update and
   immutable RGB565/A8 asset endpoints; worker-isolated publication, read-only
   volatile files, stale-player detection, bounded retention and independent
-  HTTP control/download/waiter admission. See `doc/remote/esp32-remote-transport.md`.
-  ESP32 firmware and Pi hardware performance qualification remain open.
+  HTTP control/download/waiter admission. See `doc/remote/scene-transport.md`.
+  Pi hardware performance qualification remains open.
 - **Shared Pi presentation scenes.** Immutable interpreted rows, independent
   revisions/content identities, replay-safe overlay timing and recorded-scene
-  rendering prepare the ESP32 workstream. Actual ESP32 firmware remains deferred;
-  see `doc/remote/esp32-remote-scenes.md` and the Step 6 transport contract.
+  rendering support reusable presentation; see `doc/remote/shared-scenes.md`
+  and the scene transport contract.
 - **Opt-in v2 remote control API.** Adds capabilities, sessions/renewal, effective
   state, identified commands and monotonic time correlation. Player-owned retry
   results survive web restarts; volume pickup tokens reject stale writers. The
   API is disabled by default and remains trusted-LAN/passwordless when enabled.
-  See [`remote protocol`](doc/remote/remote-protocol.md). No ESP32 firmware is included.
+  See [`remote protocol`](doc/remote/remote-protocol.md).
 - **Bounded Pi control dispatcher.** A single worker now orders control intents,
   expires queued work, and supports internal session-scoped retry tickets with
   bounded result retention. Adds cooperative writer shutdown and both-panel
-  synthetic baseline scenarios. ESP32 firmware remains planned.
-- **Pi control foundations for the planned ESP32 remote.** Adds internal typed
+  synthetic baseline scenarios.
+- **Pi control foundations.** Adds internal typed
   intents, confirmed control state/generations, player-owned volume application,
-  and stale source-observation rejection. See
-  [`execution log`](../pisonic-remote/doc/esp32-remote-progress.md) for qualification limits.
-- **ESP32-S3 remote implementation plan.** Documents the proposed native ESP-IDF
-  firmware, hybrid rendering, soft takeover, open phone setup AP/UI, five-second
-  GPIO defaults reset, ESP32-S3-Zero Mini board budgets, Mac build instructions,
-  USB-first firmware updates with optional deferred OTA, and staged validation.
-  This is planning documentation, not implemented remote support. See
-  [`../pisonic-remote/doc/esp32-remote-plan.md`](../pisonic-remote/doc/esp32-remote-plan.md).
+  and stale source-observation rejection.
 - **WiFi network scanning.** The authenticated Network page can scan for nearby
   visible SSIDs in an explicit selector while retaining manual network-name
   entry for hidden networks.

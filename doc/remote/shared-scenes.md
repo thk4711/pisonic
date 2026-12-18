@@ -1,9 +1,9 @@
-# Step 5: shared scene and motion contract
+# Shared scene and motion contract
 
 [Documentation home](README.md) · [Rendering overview](rendering.md)
 
-This is the internal Pi presentation contract, not a shipped ESP32 feature.
-The implemented [Step 6 transport](esp32-remote-transport.md) defines the separate
+This is the internal Pi presentation contract.
+The [scene transport](scene-transport.md) defines the separate
 wire encoding, bounded publication and retention.
 
 ## Ownership and replay
@@ -32,7 +32,7 @@ The scene includes interpreted primary/secondary strings, font names/sizes and
 metrics, colors, shadow strengths, row viewports, layout/theme identity, source
 label, playback/power state, screen mode, background identity and overlay events.
 The Pi keeps its existing source-specific text splitting; receivers do not parse
-radio title separators. Text strips are now exported by the Step 6 encoder.
+radio title separators. Text strips are exported by the transport encoder.
 
 ## Identities
 
@@ -49,14 +49,14 @@ radio title separators. Text strips are now exported by the Step 6 encoder.
 No animation sample, repeat metadata poll or OSD value change regenerates
 unchanged background/row content. OSD events can change motion pause state while
 retaining row asset identity. Scene replay never rearms any event. The internal
-cursor feeds Step 6; the HTTP update cursor is separately derived from complete
+cursor feeds the transport; the HTTP update cursor is separately derived from complete
 published state. Wire scene revisions also cover transport-only date assets.
 
 ## Time and motion
 
-All animation timestamps are Pi monotonic seconds. The future remote must map
+All animation timestamps are Pi monotonic seconds. A client must map
 its clock using the existing v2 four-timestamp time exchange and account for
-uncertainty; raw ESP32 uptime is never comparable to Pi uptime.
+uncertainty; raw client uptime is never comparable to Pi uptime.
 
 Each row bounces between `0` and `-overflow`. Overflow is measured against the
 rectangular safe width or the round panel's row chord, with the existing leading/
@@ -97,11 +97,11 @@ Off waits are event-driven and shutdown wakes them. Repeated producer events are
 throttled to the same frame budget; packed-frame deduplication remains in place.
 
 Only current/outgoing background bytes and two row descriptors are retained.
-Prepared RGB bytes are host replay resources, not a claim that ESP32 can retain
-these uncompressed Python-side representations. Step 6 separately encodes RGB565
+Prepared RGB bytes are host replay resources, not client storage requirements
+for these uncompressed Python-side representations. The transport encodes RGB565
 and A8 with bounded publication independent of transient renderer memory.
 
 Host tests cover both panel layouts, independent replay instances, immutable
 records, unchanged metadata, concurrent arrival during art preparation, cadence,
 frame skipping, pauses, overlay priority, idle, rotation and self-healing. Actual
-Pi speed calibration, SPI timing and ESP32 execution remain hardware gates.
+Pi speed calibration and SPI timing remain hardware gates.

@@ -2,9 +2,9 @@
 
 [Documentation home](README.md) · [Rendering overview](rendering.md)
 
-This is the normative v2 control contract, extended by the Step 6
-[presentation transport](esp32-remote-transport.md). ESP32 firmware is not yet
-shipped. The existing `/api/v1/player` contract is unchanged.
+This is the normative v2 control contract, extended by the
+[presentation transport](scene-transport.md). The existing `/api/v1/player`
+contract is unchanged.
 MUST/SHOULD describe server requirements and client obligations respectively.
 
 ## Availability and security
@@ -30,7 +30,7 @@ header identifying `application/json` (parameters allowed). Request bodies are
 UTF-8 JSON objects, at most 2048 bytes. Duplicate keys, non-finite numbers,
 unknown fields, wrong types, and unknown operations MUST be rejected. Booleans
 are not integers. Control GET accepts no body or query parameters. Only the
-Step 6 `/updates` endpoint accepts bounded `cursor` and `wait_ms` query parameters.
+`/updates` endpoint accepts bounded `cursor` and `wait_ms` query parameters.
 
 Identifiers match `[A-Za-z0-9._:-]{1,128}`. Sequence numbers are integers in
 1..9007199254740991, strictly increasing within a session. Generations are

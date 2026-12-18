@@ -57,7 +57,7 @@ that show a way to exploit them beyond the documented scope are welcome:
   checksums detect corruption; they are not authentication. Downloads are
   allowlisted, bounded and non-symlink regular-file reads from player-owned
   volatile storage. Never place secrets in display metadata. See
-  [`doc/remote/esp32-remote-transport.md`](doc/remote/esp32-remote-transport.md).
+  [`doc/remote/scene-transport.md`](doc/remote/scene-transport.md).
 - **Bluetooth A2DP** is discoverable and **auto-accepts pairing with no PIN**
   whenever nothing is connected — a deliberate home-appliance convenience.
   See [`doc/bluetooth.md`](doc/bluetooth.md).

@@ -1,11 +1,11 @@
-# Step 6: scene and asset transport
+# Scene and asset transport
 
 [Documentation home](README.md) · [Rendering overview](rendering.md)
 
 The opt-in v2 API now publishes the shared Pi presentation. This is a host-tested
-Pi implementation, **not ESP32 firmware or hardware qualification**. The control
+Pi implementation, **not hardware qualification**. The control
 contract is in [remote-protocol.md](remote-protocol.md); motion and event semantics
-are in [esp32-remote-scenes.md](esp32-remote-scenes.md).
+are in [shared-scenes.md](shared-scenes.md).
 
 ## Ownership and lifecycle
 
@@ -31,7 +31,7 @@ samples; their completed-loop heartbeat can still update liveness.
 `/run/pisonic-remote` is volatile, owned by the player, mode `0750`, group
 `radio-web`. Every asset and atomic snapshot replacement has mode `0640` and the
 same group, including after restart. The directory is not writable by the web
-user or other users. No assets go into Git, `/data`, or ESP32 persistent flash.
+user or other users. No assets go into Git or `/data`.
 The player clears old publications on enabled startup. Disabled startup removes
 the old manifest and writes only a zero-byte `disabled` marker: no encoder,
 publication workers, or remote assets are created. Unsupported/unwritable
@@ -114,7 +114,7 @@ and circular clipping flag. Layer `offset` is relative to Pillow's text origin;
 each layer supplies an asset, RGB color and opacity. Restore the background before
 composing a changed region. Draw drop shadow, optional adaptive outline, then
 text; retain that order when layers overlap. Adaptive shadow opacity comes from
-the artwork-dependent scene, not an ESP32 estimate. Edge fades apply at the
+the artwork-dependent scene, not a client estimate. Edge fades apply at the
 moving viewport, never inside an immutable text mask.
 
 For fitting rows center the measured width in the viewport. For scrolling rows
@@ -123,7 +123,7 @@ Y plus half the spare row height minus the Pillow top bearing. Add the layer
 offset to that text origin. Clip to the row viewport and, for round panels, the
 declared circle. Use the existing scene layout/theme for idle gradients, source
 badge, play/pause primitives, toast pill, and bar/arc volume geometry. The Pi
-renderer remains the visual reference; the ESP32 compositor is Step 9.
+renderer remains the visual reference for client implementations.
 
 Source, idle source, preset toast, date and `VOL` are rasterized labels. Four
 small fixed-cell atlases (`small`, `title`, `status`, `idle`) provide `0123456789:%`,
@@ -151,7 +151,7 @@ Unblended RGB565 expansion differs from RGB888 by at most 7/3/7 channel levels.
 For common geometry/coverage, allow 16/8/16 levels against the Pi RGB888 reference
 after final packing; this covers background and output quantization plus integer
 rounding. Adaptive-outline overlap and separately assembled digit kerning are
-not claimed byte-identical to Pillow. Step 9 must compare actual composed pixels
+not claimed byte-identical to Pillow. Client implementations must compare composed pixels
 and record any additional visual tolerance rather than masking geometric errors
 with a large global threshold.
 
@@ -175,10 +175,9 @@ store rejects a new scene rather than evicting promised downloads. Controls stil
 publish with the last complete scene. If the first generation fails, scene is
 null; remote controls remain available and the receiver must show local fallback.
 
-Two worst-case scene sets use 896 KiB, leaving 128 KiB within the proposed 1 MiB
-ESP32 live/staged/scratch budget. The receiver must account for deduplicated
-assets, manifests, downloads and scratch before allocation; this is not measured
-PSRAM/heap qualification. Pi job/cache/writer buffers are separately bounded,
+Two worst-case scene sets use 896 KiB. The receiver must account for deduplicated
+assets, manifests, downloads and scratch before allocation; protocol limits do not
+establish client memory qualification. Pi job/cache/writer buffers are separately bounded,
 but total Python/Pillow process RSS must be measured on the appliance.
 
 ## Qualification
@@ -194,5 +193,4 @@ Run the existing test
 `/Users/D033708/install/raspberry-radio/kitchen-radio-clean/tests/test_remote_publication.py::test_watcher_latency_and_idle_cpu_sample`
 with pytest `-q -s` on the Pi as well. Measure service CPU/RSS and command latency
 under art churn and downloads on the actual appliance before accepting the
-cadence. Native ESP32 consumption, rendering comparison and performance remain
-Steps 9–12; no firmware is included in this increment.
+cadence. Host tests do not establish client rendering correctness or performance.

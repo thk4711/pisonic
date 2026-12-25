@@ -3,31 +3,68 @@
   <title id="title">PiSonic Logo</title>
   <desc id="desc">PiSonic project logo with a blue audio waveform symbol above green and dark navy PiSonic text.</desc>
 
+  <style>
+    .bar-blue { fill: url(#blueBar); }
+    .bar-dark { fill: url(#darkBar); }
+    .bar-side { fill: url(#sideDash); }
+    .word-pi { fill: url(#greenText); }
+    .word-sonic { fill: url(#navyText); }
+    @media (prefers-color-scheme: dark) {
+      .bar-blue { fill: url(#blueBarDark); }
+      .bar-dark { fill: url(#darkBarDark); }
+      .bar-side { fill: url(#sideDashDark); }
+      .word-pi { fill: url(#greenTextDark); }
+      .word-sonic { fill: url(#navyTextDark); }
+      #audio-mark, #wordmark { filter: none; }
+    }
+  </style>
+
   <defs>
     <linearGradient id="blueBar" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0b57d0"/>
       <stop offset="48%" stop-color="#0b70ee"/>
       <stop offset="100%" stop-color="#0758d6"/>
     </linearGradient>
+    <linearGradient id="blueBarDark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4ea8f5"/>
+      <stop offset="48%" stop-color="#6bb5f0"/>
+      <stop offset="100%" stop-color="#3c96e6"/>
+    </linearGradient>
 
     <linearGradient id="darkBar" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#142435"/>
       <stop offset="100%" stop-color="#061423"/>
+    </linearGradient>
+    <linearGradient id="darkBarDark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#dbe6f5"/>
+      <stop offset="100%" stop-color="#b4c5dc"/>
     </linearGradient>
 
     <linearGradient id="sideDash" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#7e8b9a"/>
       <stop offset="100%" stop-color="#536274"/>
     </linearGradient>
+    <linearGradient id="sideDashDark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#a7b4c8"/>
+      <stop offset="100%" stop-color="#8596ae"/>
+    </linearGradient>
 
     <linearGradient id="greenText" x1="358" y1="590" x2="560" y2="785" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#05703d"/>
       <stop offset="100%" stop-color="#004e2a"/>
     </linearGradient>
+    <linearGradient id="greenTextDark" x1="358" y1="590" x2="560" y2="785" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#55d1a3"/>
+      <stop offset="100%" stop-color="#3cc290"/>
+    </linearGradient>
 
     <linearGradient id="navyText" x1="578" y1="586" x2="1192" y2="785" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#06182c"/>
       <stop offset="100%" stop-color="#071324"/>
+    </linearGradient>
+    <linearGradient id="navyTextDark" x1="578" y1="586" x2="1192" y2="785" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#eef3fa"/>
+      <stop offset="100%" stop-color="#d7e3f2"/>
     </linearGradient>
 
     <filter id="softShadow" x="-20%" y="-20%" width="140%" height="150%">
@@ -40,18 +77,18 @@
   </defs>
 
   <g id="audio-mark" filter="url(#softShadow)">
-    <rect x="418" y="356" width="88" height="32" rx="16" fill="url(#sideDash)"/>
-    <rect x="532" y="282" width="65" height="178" rx="32.5" fill="url(#darkBar)"/>
-    <rect x="628" y="241" width="76" height="252" rx="38" fill="url(#blueBar)"/>
-    <rect x="729" y="181" width="79" height="370" rx="39.5" fill="url(#blueBar)"/>
-    <rect x="833" y="241" width="76" height="252" rx="38" fill="url(#blueBar)"/>
-    <rect x="940" y="282" width="64" height="178" rx="32" fill="url(#darkBar)"/>
-    <rect x="1031" y="356" width="88" height="32" rx="16" fill="url(#sideDash)"/>
+    <rect class="bar-side" x="418" y="356" width="88" height="32" rx="16"/>
+    <rect class="bar-dark" x="532" y="282" width="65" height="178" rx="32.5"/>
+    <rect class="bar-blue" x="628" y="241" width="76" height="252" rx="38"/>
+    <rect class="bar-blue" x="729" y="181" width="79" height="370" rx="39.5"/>
+    <rect class="bar-blue" x="833" y="241" width="76" height="252" rx="38"/>
+    <rect class="bar-dark" x="940" y="282" width="64" height="178" rx="32"/>
+    <rect class="bar-side" x="1031" y="356" width="88" height="32" rx="16"/>
   </g>
 
   <g id="wordmark" filter="url(#textShadow)" font-family="Montserrat, Avenir Next, Arial Black, Arial, sans-serif" font-size="228" font-weight="900">
-    <text x="342" y="766" fill="url(#greenText)">P</text>
-    <text x="500" y="766" fill="url(#greenText)">i</text>
-    <text x="579" y="766" fill="url(#navyText)" letter-spacing="-13">Sonic</text>
+    <text class="word-pi" x="342" y="766">P</text>
+    <text class="word-pi" x="500" y="766">i</text>
+    <text class="word-sonic" x="579" y="766" letter-spacing="-13">Sonic</text>
   </g>
 </svg>

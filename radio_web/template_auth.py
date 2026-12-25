@@ -20,7 +20,7 @@ def login_page(error: Optional[str] = None) -> str:
         "<label>Password<br>"
         '<input type="password" name="password" autocomplete="current-password" '
         "required autofocus></label>"
-        '<p class="btnrow"><button class="btn-primary" type="submit">Sign in</button></p>'
+        '<p class="btnrow"><button class="btn-primary" type="submit">Sign In</button></p>'
         "</div></form>"
         f"{_PLAIN_HTTP_NOTICE}"
     )
@@ -38,11 +38,12 @@ def setup_page(error: Optional[str] = None) -> str:
         '<div class="card">'
         "<label>Password<br>"
         '<input type="password" name="password" autocomplete="new-password" '
-        "required autofocus></label>"
+        'minlength="8" required autofocus></label>'
+        '<p class="note">Choose a password with at least 8 characters.</p>'
         "<p><label>Confirm password<br>"
         '<input type="password" name="confirm" autocomplete="new-password" '
-        "required></label></p>"
-        '<p class="btnrow"><button class="btn-primary" type="submit">Save password</button></p>'
+        'minlength="8" required></label></p>'
+        '<p class="btnrow"><button class="btn-primary" type="submit">Save Password</button></p>'
         "</div></form>"
         f"{_PLAIN_HTTP_NOTICE}"
     )

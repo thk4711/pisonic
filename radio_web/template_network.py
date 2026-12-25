@@ -16,21 +16,22 @@ def _wifi_pending_banner(csrf_token: str, pending: Dict[str, Any]) -> str:
     csrf = csrf_field(csrf_token)
     return (
         '<div class="card pending-card">'
-        '<h2 class="warn">New WiFi settings on trial</h2>'
-        "<p>The radio is trying new WiFi settings. If it does not reconnect "
+        "<h2>New WiFi settings on trial</h2>"
+        "<p>PiSonic is trying new WiFi settings. If it does not reconnect "
         "in time it will <strong>automatically revert</strong> to the previous "
         "network. If you can see this page, the connection works — confirm to "
         "keep it.</p>"
-        '<form method="post" action="/network" style="display:inline">'
+        '<div class="btnrow">'
+        '<form method="post" action="/network" class="inline-form">'
         f"{csrf}"
-        '<button class="btn-apply" type="submit" name="op" value="confirm">'
-        "Keep these settings</button>"
-        "</form> "
-        '<form method="post" action="/network" style="display:inline">'
-        f"{csrf}"
-        '<button class="btn-danger" type="submit" name="op" value="rollback">Revert now</button>'
+        '<button class="btn-primary" type="submit" name="op" value="confirm">'
+        "Keep These Settings</button>"
         "</form>"
-        "</div>"
+        '<form method="post" action="/network" class="inline-form">'
+        f"{csrf}"
+        '<button class="btn-danger" type="submit" name="op" value="rollback">Revert Now</button>'
+        "</form>"
+        "</div></div>"
     )
 
 
@@ -58,7 +59,7 @@ def _scan_select(networks: List[Dict[str, Any]]) -> str:
         return ""
     return (
         '<p><label>Visible network<br><select name="scanned_ssid">'
-        '<option value="">Choose a network...</option>' + "".join(options) + "</select></label></p>"
+        '<option value="">Choose a network…</option>' + "".join(options) + "</select></label></p>"
         '<p class="note">Choose a visible network above, or enter another or hidden network name below.</p>'
     )
 
@@ -72,13 +73,7 @@ def network_page(
     error: Optional[str] = None,
     scanned_networks: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
-    """Render the WiFi + static-IP editor.
-
-    Shows the current SSID/mode read-only, a strong warning that a WiFi change
-    is tried with an automatic rollback, and the SSID / passphrase / country /
-    DHCP-or-static form. When a change is on trial, a confirm/revert banner is
-    shown at the top.
-    """
+    """Render the WiFi + static-IP editor."""
     csrf = csrf_field(csrf_token)
     form = form or {}
     pending = status.get("pending")
@@ -102,11 +97,11 @@ def network_page(
         "Scanning can briefly affect WiFi traffic.</p>"
         '<form method="post" action="/network">'
         f"{csrf}"
-        '<button class="btn-secondary" type="submit" name="op" value="scan">'
-        "Scan for networks</button></form></div>"
+        '<p class="btnrow"><button class="btn-secondary" type="submit" name="op" value="scan">'
+        "Scan for Networks</button></p></form></div>"
         '<div class="card"><h2>Change WiFi</h2>'
-        '<p class="warn">Changing WiFi may briefly drop this connection. The '
-        "new settings are tried first and revert automatically if the radio "
+        '<p class="notice">Changing WiFi may briefly drop this connection. The '
+        "new settings are tried first and revert automatically if PiSonic "
         "cannot reconnect, so you cannot lock yourself out. The SD card "
         "<code>pisonic-config.txt</code> stays the recovery route.</p>"
         '<form method="post" action="/network">'
@@ -117,39 +112,39 @@ def network_page(
         f'value="{_esc(form.get("ssid", status.get("ssid") or ""))}"{ssid_required}>'
         "</label></p>"
         "<p><label>Password (8–63 characters)<br>"
-        '<input type="password" name="psk" autocomplete="off" required>'
+        '<input type="password" name="psk" autocomplete="off" minlength="8" maxlength="63" required>'
         "</label></p>"
         "<p><label>Country code (optional, e.g. DE)<br>"
         f'<input type="text" name="country" maxlength="2" '
         f'value="{_esc(form.get("country", ""))}"></label></p>'
-        "<fieldset><legend>Addressing</legend>"
-        "<p><label>"
+        '<fieldset class="addressing-fieldset"><legend>Addressing</legend>'
+        '<p><label class="check-row">'
         f'<input type="radio" name="ip_mode" value="dhcp"'
-        f"{'' if static_selected else ' checked'}> Automatic (DHCP)</label></p>"
-        "<p><label>"
+        f"{'' if static_selected else ' checked'}><span>Automatic (DHCP)</span></label></p>"
+        '<p><label class="check-row">'
         f'<input type="radio" name="ip_mode" value="static"'
-        f"{' checked' if static_selected else ''}> Static IP</label></p>"
+        f"{' checked' if static_selected else ''}><span>Static IP</span></label></p>"
+        '<div class="static-ip-fields">'
         "<p><label>IP address<br>"
-        f'<input type="text" name="ip_address" '
+        f'<input type="text" inputmode="decimal" name="ip_address" '
         f'value="{_esc(form.get("ip_address", ""))}" '
         'placeholder="192.168.1.42"></label></p>'
-        "<p><label>Prefix length (CIDR)<br>"
+        "<p><label>Subnet prefix (CIDR)<br>"
         f'<input type="number" name="ip_prefix" min="1" max="32" '
         f'value="{_esc(form.get("ip_prefix", "24"))}"></label></p>'
         "<p><label>Gateway<br>"
-        f'<input type="text" name="ip_gateway" '
+        f'<input type="text" inputmode="decimal" name="ip_gateway" '
         f'value="{_esc(form.get("ip_gateway", ""))}" '
         'placeholder="192.168.1.1"></label></p>'
         "<p><label>DNS servers (space-separated, optional)<br>"
-        f'<input type="text" name="ip_dns" '
+        f'<input type="text" inputmode="decimal" name="ip_dns" '
         f'value="{_esc(form.get("ip_dns", ""))}" '
         'placeholder="192.168.1.1 1.1.1.1"></label></p>'
-        "</fieldset>"
+        "</div></fieldset>"
         '<p class="btnrow">'
-        '<button class="btn-apply" type="submit" name="op" value="apply">'
-        "Save and try</button>"
+        '<button class="btn-primary" type="submit" name="op" value="apply">'
+        "Save and Try</button>"
         "</p></form></div>"
         f"{_PLAIN_HTTP_NOTICE}"
-        '<p><a href="/">Back to the dashboard</a></p>'
     )
-    return _page("WiFi & network", body)
+    return _page("WiFi & network", body, csrf_token=csrf_token)

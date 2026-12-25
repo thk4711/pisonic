@@ -154,8 +154,9 @@ class TestTemplates:
         assert 'class="dashboard-grid"' in html
         assert 'class="admin-links"' not in html
         assert 'id="now-playing"' in html
-        assert 'src="/static/app.js?v=5"' in html
+        assert 'src="/static/app.js?v=21"' in html
         assert "Playing" in html
+        assert "Internet Radio" in html
         # Status-only cards live on the separate Status page now.
         assert "sources-card" not in html
         assert "system-card" not in html
@@ -168,8 +169,8 @@ class TestTemplates:
         assert "bluetooth-card" in html
         assert "0.1.0" in html
         assert "Internet Radio" in html
-        assert 'class="dashboard-grid"' in html
-        assert 'src="/static/app.js?v=5"' in html
+        assert 'class="dashboard-grid status-grid"' in html
+        assert 'src="/static/app.js?v=21"' in html
         # The now-playing card belongs to the separate Now playing page.
         assert 'id="now-playing"' not in html
 
@@ -296,21 +297,97 @@ class TestTemplates:
 
     def test_page_uses_shared_application_shell(self):
         html = templates.dashboard(self._status())
-        assert 'href="/static/app.css?v=22"' in html
-        assert 'href="/static/PiSonic-Logo.svg?v=2"' in html
-        assert 'src="/static/PiSonic-Logo.svg?v=2"' in html
+        assert 'href="/static/app.css?v=24"' in html
+        assert 'href="/static/PiSonic-Logo.svg?v=3"' in html
+        assert 'src="/static/PiSonic-Logo.svg?v=3"' in html
         assert 'class="site-header"' in html
         assert 'aria-label="Main navigation"' in html
+        assert 'aria-label="Quick navigation"' in html
         assert 'aria-current="page"' in html
         assert 'class="skip-link"' in html
-        assert 'src="/static/app.js?v=5"' in html
+        assert 'src="/static/app.js?v=21"' in html
+        assert 'id="confirm-dialog"' in html
+        assert 'href="/login">Sign In</a>' in html
         assert "<style>" not in html
 
-    def test_navigation_highlight_has_square_corners(self):
-        css = os.path.dirname(routes.__file__) + "/static/app.css"
-        text = open(css, encoding="utf-8").read()
-        nav_rule = text.split(".primary-nav a {", 1)[1].split("}", 1)[0]
-        assert "border-radius: 0" in nav_rule
+    def test_authenticated_shell_exposes_sign_out_form(self):
+        html = templates.dashboard(self._status(), csrf_token="tok-123")
+        assert 'action="/logout"' in html
+        assert 'value="tok-123"' in html
+        assert "Sign Out" in html
+
+    def test_stylesheet_accessibility_and_concentric_controls(self):
+        css_path = Path(routes.__file__).with_name("static") / "app.css"
+        text = css_path.read_text(encoding="utf-8")
+        nav_rule = text.split(".primary-nav a,\n.mobile-nav a {", 1)[1].split("}", 1)[0]
+        assert "min-height: 44px" in nav_rule
+        assert "border-radius: var(--radius-control)" in nav_rule
+        assert "@media (prefers-reduced-transparency: reduce)" in text
+        assert "@media (prefers-contrast: more)" in text
+        assert "@media (prefers-reduced-motion: reduce)" in text
+        assert "font-size: 1rem;" in text
+
+        logo = (Path(routes.__file__).with_name("static") / "PiSonic-Logo.svg").read_text(
+            encoding="utf-8"
+        )
+        assert "@media (prefers-color-scheme: dark)" in logo
+
+    def test_stylesheet_light_and_dark_contrast_meets_wcag_aa(self):
+        import re
+
+        css_path = Path(routes.__file__).with_name("static") / "app.css"
+        text = css_path.read_text(encoding="utf-8")
+        light_block = text.split(":root {", 1)[1].split("}", 1)[0]
+        dark_block = (
+            text.split("@media (prefers-color-scheme: dark) {", 1)[1]
+            .split(":root {", 1)[1]
+            .split("}", 1)[0]
+        )
+
+        def parse_vars(block):
+            return dict(re.findall(r"(--[a-z-]+):\s*(#[0-9a-fA-F]{6})", block))
+
+        def luminance(hex_color):
+            rgb = [int(hex_color[i : i + 2], 16) / 255.0 for i in (1, 3, 5)]
+            lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+            return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+        def ratio(fg, bg):
+            l1, l2 = luminance(fg), luminance(bg)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
+        for mode, tokens in (("light", parse_vars(light_block)), ("dark", parse_vars(dark_block))):
+            pairs = [
+                ("ink on bg", tokens["--ink"], tokens["--bg"], 4.5),
+                ("ink on surface", tokens["--ink"], tokens["--surface"], 4.5),
+                ("muted on surface", tokens["--muted"], tokens["--surface"], 4.5),
+                ("brand-text on surface", tokens["--brand-text"], tokens["--surface"], 4.5),
+                ("white on brand-fill", "#ffffff", tokens["--brand-fill"], 4.5),
+                ("white on brand-fill-hover", "#ffffff", tokens["--brand-fill-hover"], 4.5),
+                ("white on danger-fill", "#ffffff", tokens["--danger-fill"], 4.5),
+                (
+                    "success-text on success-soft",
+                    tokens["--success-text"],
+                    tokens["--success-soft"],
+                    4.5,
+                ),
+                (
+                    "warning-text on warning-soft",
+                    tokens["--warning-text"],
+                    tokens["--warning-soft"],
+                    4.5,
+                ),
+                (
+                    "danger-text on danger-soft",
+                    tokens["--danger-text"],
+                    tokens["--danger-soft"],
+                    4.5,
+                ),
+                ("eq-curve on surface-soft", tokens["--eq-curve"], tokens["--surface-soft"], 4.5),
+            ]
+            for name, fg, bg, floor in pairs:
+                actual = ratio(fg, bg)
+                assert actual >= floor, f"{mode} {name} ({fg} on {bg}) = {actual:.2f}:1 < {floor}:1"
 
     def test_dashboard_escapes_injected_values(self):
         status = self._status(wifi={"ssid": "<script>x</script>", "ip": None, "signal_dbm": None})
@@ -939,8 +1016,14 @@ class TestDeviceRoutes:
         )
         status, _c, body, _h = routes.resolve(req)
         assert status == 200
-        assert "Change root password" in body
+        assert "Change Root Password" in body
         assert 'action="/device/root-password"' in body
+        # Device settings Save/Restore controls must live inside #device-settings
+        # before the separate Root password card.
+        device_form = body.split('id="device-settings"', 1)[1].split("</form>", 1)[0]
+        assert 'value="save"' in device_form
+        assert 'value="restore"' in device_form
+        assert body.index('value="save"') < body.index('id="root-password"')
 
     def test_root_password_post_requires_csrf(self, monkeypatch, tmp_path):
         sessions = auth.SessionStore()
@@ -1192,14 +1275,14 @@ class TestMaintenanceRoutes:
         assert 'href="/firmware"' not in body
         assert 'id="firmware-wizard"' in body
         assert 'id="firmware-update-open"' in body
-        assert 'src="/static/app.js?v=10"' in body
+        assert 'src="/static/app.js?v=21"' in body
         assert "Running version" in body
-        assert "Switch to previous firmware" in body
+        assert "Switch to Previous Firmware" in body
         assert "Audio services" in body
-        assert "Restart player" in body
+        assert "Restart Player" in body
         assert "Device power" in body
-        assert "Reboot device" in body
-        assert "Shut down device" in body
+        assert "Reboot Device" in body
+        assert "Shut Down Device" in body
         assert 'class="btn-primary" type="button" id="firmware-update-open"' in body
         assert '<div class="btnrow maintenance-actions">' in body
         assert '<div class="btnrow firmware-actions maintenance-actions">' in body
@@ -1207,9 +1290,10 @@ class TestMaintenanceRoutes:
 
     def test_shared_button_roles_are_explicit(self):
         html = templates.sources_page({}, [], {}, "csrf")
-        assert 'class="btn-primary" type="submit" name="op" value="save"' in html
-        assert 'class="btn-apply" type="submit" name="op" value="apply"' in html
+        assert 'class="btn-primary" type="submit" name="op" value="apply"' in html
+        assert 'class="btn-secondary" type="submit" name="op" value="save"' in html
         assert 'class="btn-danger" type="submit" name="op" value="restore"' in html
+        assert "data-confirm=" in html
 
     def test_maintenance_shows_helper_approved_rollback(self, monkeypatch, tmp_path):
         sessions = auth.SessionStore()
@@ -1239,8 +1323,8 @@ class TestMaintenanceRoutes:
         )
         status, _content_type, body, _headers = routes.resolve(req)
         assert status == 200
-        assert "Previous version</dt><dd>1.1.0" in body
-        assert "Switch to previous firmware" in body
+        assert 'Previous version</dt><dd class="metric-value">1.1.0' in body
+        assert "Switch to Previous Firmware" in body
         assert 'action="/firmware/switch/confirm"' in body
 
     def test_firmware_switch_requires_current_password(self, monkeypatch, tmp_path):
@@ -1459,7 +1543,7 @@ class TestMaintenanceRoutes:
         assert 'id="backup-dialog"' in body
         assert 'id="restore-dialog"' in body
         assert "Backup archive" not in body
-        assert "Save your radio settings and connections to a backup file" in body
+        assert "Save your PiSonic settings and connections to a backup file" in body
         assert body.count('name="password"') == 2
         assert 'name="backup_file"' in body
         assert 'name="confirmed" value="1"' in body
@@ -1880,7 +1964,7 @@ class TestAudioHardwareRoutes:
         assert "Maximum volume" in body
         assert 'name="max_volume"' in body
         assert body.count('value="apply_all"') == 1
-        assert "Apply changes" in body
+        assert "Apply Changes" in body
         assert 'id="audio-hardware-form"' in body
         assert 'id="equalizer-form"' in body
         assert body.index('value="restore"') > body.index('id="equalizer-form"')
@@ -1901,7 +1985,7 @@ class TestAudioHardwareRoutes:
         assert 'value="apply_equalizer"' in body
         assert 'name="ajax" value=""' in body
         assert 'id="eq-flash"' in body
-        assert 'src="/static/app.js?v=20"' in body
+        assert 'src="/static/app.js?v=21"' in body
         # Preamp gain is now an automatic, plain-text read-out (no form field).
         assert 'name="eq_preamp_db"' not in body
         assert "data-eq-preamp>-3.0</span>" in equalizer_form
@@ -1924,6 +2008,8 @@ class TestAudioHardwareRoutes:
         assert "enabledControl.checked && bandValues(bands[index]).enabled" in script
         assert 'body.set("ajax", "1")' in script
         assert 'setAttribute("tabindex", interactive ? "0" : "-1")' in script
+        assert 'point.addEventListener("keydown"' in script
+        assert "window.alert(" not in script
         assert ".eq-point { cursor: default; pointer-events: none" in stylesheet
         assert ".eq-point.enabled { cursor: grab; pointer-events: auto" in stylesheet
 

@@ -18,6 +18,43 @@ SOURCE_GLYPHS: Dict[str, str] = {
     "bluetooth": "/static/bluetooth-symbol.svg",
 }
 
+SOURCE_DISPLAY_NAMES: Dict[str, str] = {
+    "mpd": "Internet Radio",
+    "radio": "Internet Radio",
+    "airplay": "AirPlay",
+    "spotify": "Spotify",
+    "bluetooth": "Bluetooth",
+    "usb": "USB Audio",
+}
+
+_PLAYBACK_ICONS: Dict[str, str] = {
+    "previous": (
+        '<svg class="transport-icon" viewBox="0 0 24 24" aria-hidden="true">'
+        '<rect x="4" y="5" width="2.4" height="14" rx="1" fill="currentColor"/>'
+        '<path d="M19.5 6.2a1 1 0 0 0-1.54-.84L8.5 11.16a1 1 0 0 0 0 1.68l9.46 5.8a1 1 0 0 0 1.54-.84V6.2z" fill="currentColor"/></svg>'
+    ),
+    "play": (
+        '<svg class="transport-icon" viewBox="0 0 24 24" aria-hidden="true">'
+        '<path d="M7 5.6a1 1 0 0 1 1.52-.85l10.4 6.4a1 1 0 0 1 0 1.7l-10.4 6.4A1 1 0 0 1 7 18.4V5.6z" fill="currentColor"/></svg>'
+    ),
+    "pause": (
+        '<svg class="transport-icon" viewBox="0 0 24 24" aria-hidden="true">'
+        '<rect x="6" y="5" width="4.2" height="14" rx="1.2" fill="currentColor"/>'
+        '<rect x="13.8" y="5" width="4.2" height="14" rx="1.2" fill="currentColor"/></svg>'
+    ),
+    "next": (
+        '<svg class="transport-icon" viewBox="0 0 24 24" aria-hidden="true">'
+        '<rect x="17.6" y="5" width="2.4" height="14" rx="1" fill="currentColor"/>'
+        '<path d="M4.5 6.2a1 1 0 0 1 1.54-.84l9.46 5.8a1 1 0 0 1 0 1.68l-9.46 5.8a1 1 0 0 1-1.54-.84V6.2z" fill="currentColor"/></svg>'
+    ),
+}
+
+
+def _source_label(source_id: Optional[str]) -> str:
+    if not source_id:
+        return ""
+    return SOURCE_DISPLAY_NAMES.get(source_id, source_id)
+
 
 def _system_card(status: Dict[str, Any]) -> str:
     mem = status.get("memory", {})
@@ -35,28 +72,22 @@ def _system_card(status: Dict[str, Any]) -> str:
     signal_text = _esc(f"{signal} dBm") if signal is not None else "&mdash;"
     return (
         '<div class="card system-card"><h2>System</h2><dl>'
-        f"<dt>SSID</dt><dd>{_esc(wifi.get('ssid'))}</dd>"
-        f"<dt>IP address</dt><dd>{_esc(wifi.get('ip'))}</dd>"
-        f"<dt>WiFi signal</dt><dd>{signal_text}</dd>"
-        f"<dt>Uptime</dt><dd>{_fmt_uptime(status.get('uptime_seconds'))}</dd>"
-        f"<dt>CPU temperature</dt><dd>{temp_text}</dd>"
-        f"<dt>Memory used</dt><dd>{mem_text}</dd>"
-        f"<dt>Root FS free</dt><dd>{_fmt_bytes(root.get('free'))} of "
+        f"<dt>WiFi network</dt><dd>{_esc(wifi.get('ssid'))}</dd>"
+        f'<dt>IP address</dt><dd class="metric-value">{_esc(wifi.get("ip"))}</dd>'
+        f'<dt>WiFi signal</dt><dd class="metric-value">{signal_text}</dd>'
+        f'<dt>Uptime</dt><dd class="metric-value">{_fmt_uptime(status.get("uptime_seconds"))}</dd>'
+        f'<dt>CPU temperature</dt><dd class="metric-value">{temp_text}</dd>'
+        f'<dt>Memory used</dt><dd class="metric-value">{mem_text}</dd>'
+        f'<dt>Storage free</dt><dd class="metric-value">{_fmt_bytes(root.get("free"))} of '
         f"{_fmt_bytes(root.get('total'))}</dd>"
-        f"<dt>Heartbeat</dt><dd>{_fmt_seconds_ago(status.get('heartbeat_age_seconds'))}</dd>"
-        f"<dt>App version</dt><dd>{_esc(status.get('version'))}</dd>"
+        f'<dt>Player check-in</dt><dd class="metric-value">{_fmt_seconds_ago(status.get("heartbeat_age_seconds"))}</dd>'
+        f'<dt>App version</dt><dd class="metric-value">{_esc(status.get("version"))}</dd>'
         "</dl></div>"
     )
 
 
 def _bluetooth_card(status: Dict[str, Any]) -> str:
-    """Render read-only Bluetooth adapter status for the dashboard.
-
-    Informational only: there are no controls here.
-    The visible adapter name follows the device hostname. When no device is
-    connected the adapter advertises itself with no PIN automatically, so no
-    manual pairing action is needed.
-    """
+    """Render read-only Bluetooth adapter status for the dashboard."""
     bt = status.get("bluetooth", {}) or {}
     if not bt.get("available"):
         body = (
@@ -65,14 +96,14 @@ def _bluetooth_card(status: Dict[str, Any]) -> str:
         )
     else:
         powered = (
-            '<span class="badge on">on</span>'
+            '<span class="badge on">On</span>'
             if bt.get("powered")
-            else '<span class="badge off">off</span>'
+            else '<span class="badge off">Off</span>'
         )
         discoverable = (
-            '<span class="badge on">discoverable</span>'
+            '<span class="badge on">Discoverable</span>'
             if bt.get("discoverable")
-            else '<span class="badge off">hidden</span>'
+            else '<span class="badge off">Hidden</span>'
         )
         body = (
             "<dl>"
@@ -80,9 +111,9 @@ def _bluetooth_card(status: Dict[str, Any]) -> str:
             f"<dt>Powered</dt><dd>{powered}</dd>"
             f"<dt>Discoverable</dt><dd>{discoverable}</dd>"
             "</dl>"
-            '<p class="note">The name comes from the device name and is set under '
-            "Device settings. When nothing is connected the radio is discoverable "
-            "and pairs with no PIN automatically.</p>"
+            '<p class="note">The name follows the device name under '
+            '<a href="/device">Device settings</a>. When nothing is connected, PiSonic '
+            "is discoverable and pairs with no PIN automatically.</p>"
         )
     return f'<div class="card bluetooth-card"><h2>Bluetooth</h2>{body}</div>'
 
@@ -97,11 +128,11 @@ def _playback_controls(*, available: bool, power_on: bool, is_playing: Optional[
         default_message = ""
 
     buttons = []
-    for action, label, symbol in (
-        ("previous", "Previous", "&#9198;"),
-        ("play", "Play", "&#9654;"),
-        ("pause", "Pause", "&#10074;&#10074;"),
-        ("next", "Next", "&#9197;"),
+    for action, label in (
+        ("previous", "Previous"),
+        ("play", "Play"),
+        ("pause", "Pause"),
+        ("next", "Next"),
     ):
         enabled = controls_enabled
         if action == "play" and is_playing is True:
@@ -109,10 +140,11 @@ def _playback_controls(*, available: bool, power_on: bool, is_playing: Optional[
         elif action == "pause" and is_playing is False:
             enabled = False
         disabled = "" if enabled else " disabled"
+        icon = _PLAYBACK_ICONS[action]
         buttons.append(
             f'<button type="button" class="playback-control" data-playback-action="{action}" '
             f'data-playback-enabled="{str(enabled).lower()}" aria-label="{label}" '
-            f'title="{label}"{disabled}><span aria-hidden="true">{symbol}</span></button>'
+            f'title="{label}"{disabled}>{icon}</button>'
         )
 
     return (
@@ -131,11 +163,13 @@ def _now_playing_card(player: Dict[str, Any]) -> str:
     stale_hidden = "" if available and player.get("stale") else " hidden"
     power_on = bool(player.get("power"))
     power_badge = (
-        '<span class="badge on" data-player-power>on</span>'
+        '<span class="badge on" data-player-power>Power On</span>'
         if power_on
-        else '<span class="badge off" data-player-power>off</span>'
+        else '<span class="badge off" data-player-power>Power Off</span>'
     )
     active_source = player.get("active_source")
+    source_text = _source_label(active_source)
+    source_hidden = "" if source_text else " hidden"
     is_playing = player.get("playing") if isinstance(player.get("playing"), bool) else None
     if is_playing is True:
         playback_badge = '<span class="badge on" data-player-playing>Playing</span>'
@@ -160,30 +194,34 @@ def _now_playing_card(player: Dict[str, Any]) -> str:
     details_hidden = "" if available else " hidden"
     album = metadata.get("album") or ""
     album_hidden = "" if album else " hidden"
+    track_title = metadata.get("title") or ""
+    station_artist = metadata.get("name") or ""
     return (
         '<div class="card now-playing"><div class="now-playing-content">'
         '<div class="now-playing-media">'
         f'<div class="artwork" data-player-artwork{image_hidden}>'
         f"<img data-player-artwork-image{image_source} "
-        f'alt="Artwork for {_esc(metadata.get("name") or "now playing")}" '
-        'width="176" height="176"></div>'
+        f'alt="Artwork for {_esc(station_artist or "now playing")}" '
+        'width="200" height="200"></div>'
         f'<div class="artwork artwork-fallback" data-player-artwork-fallback '
         f'aria-hidden="true"{fallback_hidden}>{fallback_inner}</div>'
         f"{_playback_controls(available=available, power_on=power_on, is_playing=is_playing)}"
         "</div>"
-        '<div class="now-playing-details"><h2>Now playing '
-        f'<span class="badge off" data-player-stale{stale_hidden}>stale</span></h2>'
-        f'<p class="warn" data-player-unavailable{unavailable_hidden}>'
-        "Player status unavailable — the radio process may be starting or stopped.</p>"
-        f"<dl data-player-details{details_hidden}>"
-        f"<dt>Power</dt><dd>{power_badge}</dd>"
-        f"<dt>Playback</dt><dd>{playback_badge}</dd>"
-        f"<dt>Active source</dt><dd data-player-source>{_esc(active_source)}</dd>"
-        f"<dt>Station / Artist</dt><dd data-player-name>{_esc(metadata.get('name'))}</dd>"
-        f"<dt>Track</dt><dd data-player-title>{_esc(metadata.get('title'))}</dd>"
+        '<div class="now-playing-details">'
+        '<div class="now-playing-head"><h2>Now playing</h2>'
+        f'<div class="now-playing-pills">{playback_badge}{power_badge}'
+        f'<span class="badge source-pill" data-player-source{source_hidden}>{_esc(source_text)}</span>'
+        f'<span class="badge off" data-player-stale{stale_hidden}>Stale</span>'
+        "</div></div>"
+        f'<p class="warn" role="alert" data-player-unavailable{unavailable_hidden}>'
+        "Player status unavailable — PiSonic may be starting or stopped.</p>"
+        f'<div class="now-playing-stage" data-player-details{details_hidden}>'
+        f'<p class="now-playing-title" data-player-title>{_esc(track_title) if track_title else "&mdash;"}</p>'
+        f'<p class="now-playing-artist" data-player-name>{_esc(station_artist) if station_artist else "&mdash;"}</p>'
+        '<dl class="now-playing-meta">'
         f"<dt data-player-album-label{album_hidden}>Album</dt>"
         f"<dd data-player-album{album_hidden}>{_esc(album)}</dd>"
-        "</dl></div></div></div>"
+        "</dl></div></div></div></div>"
     )
 
 
@@ -214,9 +252,9 @@ def _sources_card(status: Dict[str, Any]) -> str:
             f'data-player-source-state="{_esc(key)}">{state}</span></td></tr>'
         )
     return (
-        '<div class="card sources-card"><h2>Sources</h2><table>'
+        '<div class="card sources-card"><h2>Sources</h2><div class="table-wrap"><table>'
         "<tr><th>Source</th><th>State</th></tr>"
-        f"{''.join(rows)}</table></div>"
+        f"{''.join(rows)}</table></div></div>"
     )
 
 
@@ -233,7 +271,7 @@ def _setup_warning(status: Dict[str, Any]) -> str:
     )
 
 
-def dashboard(status: Dict[str, Any]) -> str:
+def dashboard(status: Dict[str, Any], *, csrf_token: Optional[str] = None) -> str:
     """Render the public "Now playing" page from sanitized status values.
 
     Every dynamic value is HTML-escaped. Playback metadata and controls use the
@@ -249,10 +287,10 @@ def dashboard(status: Dict[str, Any]) -> str:
         "</div>"
         "</div>"
     )
-    return _page("Now playing", body, script="/static/app.js?v=5")
+    return _page("Now playing", body, csrf_token=csrf_token)
 
 
-def status_page(status: Dict[str, Any]) -> str:
+def status_page(status: Dict[str, Any], *, csrf_token: Optional[str] = None) -> str:
     """Render the "Status" page with source, system, and Bluetooth cards.
 
     Every dynamic value is HTML-escaped. Source states use the passwordless
@@ -263,7 +301,7 @@ def status_page(status: Dict[str, Any]) -> str:
         f"<h1>{host}</h1>"
         '<p class="sub">Device status</p>'
         f"{_setup_warning(status)}"
-        '<div class="dashboard-grid">'
+        '<div class="dashboard-grid status-grid">'
         f"{_sources_card(status)}"
         f"{_system_card(status)}"
         f"{_bluetooth_card(status)}"
@@ -271,7 +309,7 @@ def status_page(status: Dict[str, Any]) -> str:
         '<p class="note">Logs and this status are stored in volatile memory '
         "(tmpfs) and are cleared on reboot.</p>"
     )
-    return _page("Status", body, script="/static/app.js?v=5")
+    return _page("Status", body, csrf_token=csrf_token)
 
 
 def not_found() -> str:
@@ -279,7 +317,7 @@ def not_found() -> str:
     return _page(
         "Not found",
         "<h1>Not found</h1><p>The requested page does not exist. "
-        '<a href="/">Back to the dashboard</a>.</p>',
+        '<a href="/">Back to Now Playing</a>.</p>',
     )
 
 
@@ -288,7 +326,7 @@ def method_not_allowed() -> str:
     return _page(
         "Method not allowed",
         "<h1>Method not allowed</h1><p>That method is not allowed for this "
-        'page. <a href="/">Back to the dashboard</a>.</p>',
+        'page. <a href="/">Back to Now Playing</a>.</p>',
     )
 
 
@@ -297,5 +335,5 @@ def forbidden() -> str:
     return _page(
         "Forbidden",
         "<h1>Forbidden</h1><p>The request could not be verified. "
-        '<a href="/">Back to the dashboard</a>.</p>',
+        '<a href="/">Back to Now Playing</a>.</p>',
     )

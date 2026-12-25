@@ -11,12 +11,7 @@ from .template_common import (
 
 
 def _preset_card(index: int, slot: Dict[str, str], csrf_token: str, logos: List[str]) -> str:
-    """Render one preset slot as a self-contained form (no JavaScript).
-
-    ``index`` is 0-based; the card shows the 1-based preset number. Each button
-    is a POST to ``/stations`` carrying the CSRF token, the slot index and an
-    ``op`` naming the action, so every control works without client scripting.
-    """
+    """Render one preset slot as a self-contained form (no JavaScript)."""
     number = index + 1
     csrf = csrf_field(csrf_token)
     name = _esc(slot.get("name", ""))
@@ -44,11 +39,11 @@ def _preset_card(index: int, slot: Dict[str, str], csrf_token: str, logos: List[
         f'<p><label>Logo<br><select name="logo">{"".join(logo_options)}</select></label></p>'
         '<p class="btnrow">'
         f'<button class="btn-secondary" type="submit" name="op" value="move_up"{up_disabled}>'
-        "Move up</button> "
+        "Move Up</button> "
         f'<button class="btn-secondary" type="submit" name="op" value="move_down"{down_disabled}>'
-        "Move down</button> "
+        "Move Down</button> "
         '<button class="btn-secondary" type="submit" name="op" value="test">Test</button> '
-        '<button class="btn-primary" type="submit" name="op" value="save">Save</button>'
+        '<button class="btn-secondary btn-tinted" type="submit" name="op" value="save">Save</button>'
         "</p>"
         "</form></div>"
     )
@@ -61,13 +56,7 @@ def stations_page(
     message: Optional[str] = None,
     error: Optional[str] = None,
 ) -> str:
-    """Render the six-slot station editor.
-
-    ``slots`` is exactly six ``{"name", "url", "logo"}`` dicts (padded/truncated
-    upstream). ``message``/``error`` surface the outcome of the previous POST.
-    Every dynamic value is HTML-escaped; the two whole-list actions (apply,
-    restore) are separate CSRF-protected forms.
-    """
+    """Render the six-slot station editor."""
     cards = "".join(
         _preset_card(index, slot, csrf_token, logos) for index, slot in enumerate(slots)
     )
@@ -79,39 +68,34 @@ def stations_page(
         f'<div class="preset-grid">{cards}</div>'
         '<div class="card"><h2>Upload a logo</h2>'
         '<p class="note">PNG or JPEG, up to 4 MiB. Large images are reduced to '
-        "at most 512×512 before being saved. The upload keeps its (cleaned) "
+        "at most 512×512 before being saved. The upload keeps its cleaned "
         "file name so it is easy to recognise in the dropdown. Choose the "
         "uploaded logo from a preset dropdown, then save that preset.</p>"
         '<form method="post" action="/stations" enctype="multipart/form-data">'
         f"{csrf}"
         '<p><label>Logo image<br><input type="file" name="logo_file" '
         'accept="image/png,image/jpeg" required></label></p>'
-        '<button class="btn-primary" type="submit" name="op" value="upload_logo">Upload logo</button>'
+        '<p class="btnrow"><button class="btn-secondary" type="submit" name="op" value="upload_logo">Upload Logo</button></p>'
         "</form></div>"
         '<div class="card"><h2>Apply changes</h2>'
-        '<p class="note">Saved presets take effect after the radio restarts.</p>'
+        '<p class="note">Saved presets take effect after PiSonic restarts.</p>'
         '<form method="post" action="/stations" class="btnrow">'
         f"{csrf}"
-        '<button class="btn-apply" type="submit" name="op" value="apply">'
-        "Apply and restart radio</button> "
-        '<button class="btn-danger" type="submit" name="op" value="restore">'
-        "Restore built-in list</button>"
+        '<button class="btn-primary" type="submit" name="op" value="apply">'
+        "Apply and Restart PiSonic</button> "
+        '<button class="btn-danger" type="submit" name="op" value="restore" '
+        'data-confirm="Restore the built-in station presets? Your custom stations will be replaced.">'
+        "Restore Built-in List</button>"
         "</form></div>"
-        '<p><a href="/">Back to the dashboard</a></p>'
     )
-    return _page("Radio stations", body)
+    return _page("Radio stations", body, csrf_token=csrf_token)
 
 
 # --- Source feature-flag page (Phase 6) -------------------------------------
 
 
 def _source_state(key: str, running: bool, active: bool, enabled: bool) -> str:
-    """Render the Running/Active state badge for one source row.
-
-    ``enabled`` is the persisted feature flag; ``running``/``active`` come from
-    the live player snapshot. A disabled source shows no Running/Active badge —
-    disabling removes it from both Enabled and Running.
-    """
+    """Render the Running/Active state badge for one source row."""
     if not enabled:
         return '<span class="badge off">Disabled</span>'
     if active:
@@ -136,8 +120,8 @@ def _source_row(
     state = _source_state(key, running, active, enabled)
     return (
         "<tr>"
-        f'<td><label><input type="checkbox" name="{_esc(key)}" '
-        f'value="true"{checked}> {_esc(label)}</label></td>'
+        f'<td><label class="check-row"><input type="checkbox" name="{_esc(key)}" '
+        f'value="true"{checked}><span>{_esc(label)}</span></label></td>'
         f"<td>{state}</td>"
         "</tr>"
     )
@@ -151,36 +135,30 @@ def sources_page(
     message: Optional[str] = None,
     error: Optional[str] = None,
 ) -> str:
-    """Render the source feature-flag editor.
-
-    ``flags`` maps each source key to its persisted enabled state.
-    ``source_keys`` is the ordered ``(key, label)`` list. ``live`` is the player
-    status snapshot (for the Running/Active column). Every dynamic value is
-    HTML-escaped; the whole form is one CSRF-protected POST (no JavaScript).
-    """
+    """Render the source feature-flag editor."""
     csrf = csrf_field(csrf_token)
     rows = "".join(_source_row(key, label, flags, live) for key, label in source_keys)
     body = (
         "<h1>Music sources</h1>"
-        '<p class="sub">Enable or disable each source. Applies to the player '
+        '<p class="sub">Enable or disable each source. Applies to PiSonic '
         "and its background services.</p>"
         f"{_flash_block(message, error)}"
         '<form method="post" action="/sources">'
         f"{csrf}"
-        '<div class="card"><h2>Sources</h2><table>'
+        '<div class="card"><h2>Sources</h2><div class="table-wrap"><table>'
         "<tr><th>Source</th><th>State</th></tr>"
-        f"{rows}</table>"
+        f"{rows}</table></div>"
         '<p class="btnrow">'
-        '<button class="btn-primary" type="submit" name="op" value="save">Save</button> '
-        '<button class="btn-apply" type="submit" name="op" value="apply">'
-        "Apply and restart radio</button> "
-        '<button class="btn-danger" type="submit" name="op" value="restore">'
-        "Restore defaults</button>"
+        '<button class="btn-primary" type="submit" name="op" value="apply">'
+        "Apply and Restart PiSonic</button> "
+        '<button class="btn-secondary" type="submit" name="op" value="save">Save</button> '
+        '<button class="btn-danger" type="submit" name="op" value="restore" '
+        'data-confirm="Restore default music sources? All five sources will be enabled.">'
+        "Restore Defaults</button>"
         "</p></div>"
         "</form>"
         '<p class="note">Enabled means available after boot; Running means the '
         "service is up; Active means it is currently playing. Changes take "
-        "effect after the radio restarts.</p>"
-        '<p><a href="/">Back to the dashboard</a></p>'
+        "effect after PiSonic restarts.</p>"
     )
-    return _page("Music sources", body)
+    return _page("Music sources", body, csrf_token=csrf_token)

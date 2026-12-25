@@ -8,23 +8,93 @@ web font, or JavaScript to function.
 
 import html
 import re
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
-_NAV_ITEMS = (
-    ("Now playing", "/", "Now playing"),
-    ("Status", "/status", "Status"),
-    ("Radio stations", "/stations", "Stations"),
-    ("Music sources", "/sources", "Sources"),
-    ("Display", "/settings", "Display"),
-    ("Audio", "/audio-hardware", "Audio"),
-    ("WiFi & network", "/network", "Network"),
-    ("Device settings", "/device", "Device"),
-    ("Maintenance", "/maintenance", "Maintenance"),
+CSS_ASSET_VERSION = "24"
+JS_ASSET_VERSION = "21"
+LOGO_ASSET_VERSION = "3"
+
+# Grouped navigation: (section_heading, tuple of (page_title, path, label)).
+_NAV_GROUPS: Tuple[Tuple[str, Tuple[Tuple[str, str, str], ...]], ...] = (
+    (
+        "Playback",
+        (
+            ("Now playing", "/", "Now Playing"),
+            ("Status", "/status", "Status"),
+        ),
+    ),
+    (
+        "Configuration",
+        (
+            ("Radio stations", "/stations", "Stations"),
+            ("Music sources", "/sources", "Sources"),
+            ("Audio", "/audio-hardware", "Audio"),
+            ("Display", "/settings", "Display"),
+            ("WiFi & network", "/network", "Network"),
+            ("Device settings", "/device", "Device"),
+            ("Maintenance", "/maintenance", "Maintenance"),
+        ),
+    ),
+)
+
+_NAV_ITEMS = tuple(item for _group, items in _NAV_GROUPS for item in items)
+
+# Four compact bottom-tab destinations for narrow screens (< 900 px).
+_TAB_BAR_ITEMS: Tuple[Tuple[str, str, str, str], ...] = (
+    (
+        "Now playing",
+        "/",
+        "Play",
+        '<svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">'
+        '<path d="M8 5.5v13l11-6.5-11-6.5z" fill="currentColor"/></svg>',
+    ),
+    (
+        "Radio stations",
+        "/stations",
+        "Stations",
+        '<svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">'
+        '<rect x="3" y="7" width="18" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/>'
+        '<path d="M7 7l8-3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>'
+        '<circle cx="9" cy="13" r="2.2" fill="currentColor"/>'
+        '<path d="M14 11.5h4M14 14.5h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+    ),
+    (
+        "Audio",
+        "/audio-hardware",
+        "Audio",
+        '<svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">'
+        '<path d="M5 17V7M12 17V7M19 17V7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>'
+        '<circle cx="5" cy="13" r="2.2" fill="currentColor"/>'
+        '<circle cx="12" cy="9.5" r="2.2" fill="currentColor"/>'
+        '<circle cx="19" cy="14" r="2.2" fill="currentColor"/></svg>',
+    ),
+    (
+        "Status",
+        "/status",
+        "Status",
+        '<svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">'
+        '<path d="M4 13h4l2.5-6 3.5 10 2.5-4H20" fill="none" stroke="currentColor" '
+        'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    ),
 )
 
 _PLAIN_HTTP_NOTICE = (
-    '<p class="note">This connection is not encrypted (plain HTTP). '
+    '<p class="notice">This connection is not encrypted (plain HTTP). '
     "Only use it on your trusted home network.</p>"
+)
+
+_CONFIRM_DIALOG = (
+    '<dialog id="confirm-dialog" class="maintenance-dialog" '
+    'aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-body">'
+    '<div class="wizard-shell"><div class="wizard-header">'
+    '<h2 id="confirm-dialog-title">Confirm Action</h2>'
+    '<button type="button" class="dialog-close btn-secondary" '
+    'aria-label="Close confirmation">&times;</button></div>'
+    '<p id="confirm-dialog-body"></p>'
+    '<div class="btnrow">'
+    '<button type="button" class="btn-secondary" id="confirm-dialog-cancel">Cancel</button>'
+    '<button type="button" class="btn-danger-solid" id="confirm-dialog-accept">Confirm</button>'
+    "</div></div></dialog>"
 )
 
 
@@ -68,33 +138,91 @@ def _fmt_seconds_ago(seconds: Optional[float]) -> str:
     return _esc(f"{seconds:.0f}s ago")
 
 
-def _page(title: str, body: str, *, script: Optional[str] = None) -> str:
+def _nav_sections(title: str) -> str:
+    sections = []
+    for heading, items in _NAV_GROUPS:
+        links = []
+        for item_title, path, label in items:
+            current = ' aria-current="page"' if title == item_title else ""
+            links.append(f'<a href="{path}"{current}>{_esc(label)}</a>')
+        sections.append(
+            '<div class="nav-group">'
+            f'<p class="nav-group-label">{_esc(heading)}</p>'
+            f"{''.join(links)}"
+            "</div>"
+        )
+    return "".join(sections)
+
+
+def _auth_control(title: str, csrf_token: Optional[str]) -> str:
+    if csrf_token:
+        return (
+            '<form class="logout-form" method="post" action="/logout">'
+            f"{csrf_field(csrf_token)}"
+            '<button type="submit" class="btn-secondary btn-signout">Sign Out</button>'
+            "</form>"
+        )
+    if title in ("Sign in", "Set an admin password"):
+        return ""
+    return '<a class="button btn-secondary btn-signout" href="/login">Sign In</a>'
+
+
+def _tab_bar(title: str) -> str:
+    items = []
+    for item_title, path, label, icon in _TAB_BAR_ITEMS:
+        current = ' aria-current="page"' if title == item_title else ""
+        items.append(
+            f'<a class="tab-item" href="{path}"{current}>{icon}<span>{_esc(label)}</span></a>'
+        )
+    return f'<nav class="tab-bar" aria-label="Quick navigation">{"".join(items)}</nav>'
+
+
+def _page(
+    title: str,
+    body: str,
+    *,
+    script: Optional[str] = f"/static/app.js?v={JS_ASSET_VERSION}",
+    csrf_token: Optional[str] = None,
+) -> str:
     """Wrap page ``body`` in the shared responsive application shell."""
     page_class = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
-    nav = []
-    for item_title, path, label in _NAV_ITEMS:
-        current = ' aria-current="page"' if title == item_title else ""
-        nav.append(f'<a href="{path}"{current}>{_esc(label)}</a>')
+    nav_markup = _nav_sections(title)
+    auth_markup = _auth_control(title, csrf_token)
     script_tag = f'<script src="{_esc(script)}" defer></script>' if script else ""
     return (
         "<!DOCTYPE html>\n"
         '<html lang="en"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        '<meta name="theme-color" content="#132238">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
+        '<meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">'
+        '<meta name="theme-color" content="#0c0c0e" media="(prefers-color-scheme: dark)">'
         f"<title>{_esc(title)}</title>"
-        '<link rel="icon" href="/static/PiSonic-Logo.svg?v=2" type="image/svg+xml">'
-        '<link rel="stylesheet" href="/static/app.css?v=22">'
+        f'<link rel="icon" href="/static/PiSonic-Logo.svg?v={LOGO_ASSET_VERSION}" type="image/svg+xml">'
+        f'<link rel="stylesheet" href="/static/app.css?v={CSS_ASSET_VERSION}">'
         f"{script_tag}"
         '</head><body><a class="skip-link" href="#content">Skip to content</a>'
+        '<div class="app-shell">'
         '<header class="site-header"><div class="header-inner">'
+        '<div class="header-top">'
         '<a class="brand" href="/">'
-        '<img class="brand-logo" src="/static/PiSonic-Logo.svg?v=2" alt="PiSonic" width="220" height="60">'
-        '<span class="brand-copy"><small>Control panel</small></span>'
-        '</a><nav class="primary-nav" aria-label="Main navigation">'
-        f"{''.join(nav)}"
-        "</nav></div></header>"
+        f'<img class="brand-logo" src="/static/PiSonic-Logo.svg?v={LOGO_ASSET_VERSION}" '
+        'alt="PiSonic" width="128" height="36">'
+        "</a>"
+        f'<div class="header-actions">{auth_markup}'
+        '<details class="mobile-menu">'
+        '<summary class="button btn-secondary menu-toggle" aria-label="All sections">Menu</summary>'
+        '<div class="mobile-menu-panel">'
+        f'<nav class="mobile-nav" aria-label="All sections">{nav_markup}</nav>'
+        f'<div class="mobile-menu-footer">{auth_markup}</div>'
+        "</div></details></div></div>"
+        f'<nav class="primary-nav" aria-label="Main navigation">{nav_markup}</nav>'
+        f'<div class="sidebar-footer">{auth_markup}</div>'
+        "</div></header>"
+        '<div class="app-content">'
         f'<main id="content" class="page page-{page_class}">{body}</main>'
-        '<footer class="site-footer">PiSonic &middot; Local control panel</footer>'
+        '<footer class="site-footer">PiSonic &middot; Local Control Panel</footer>'
+        "</div></div>"
+        f"{_tab_bar(title)}"
+        f"{_CONFIRM_DIALOG}"
         "</body></html>"
     )
 
@@ -107,14 +235,14 @@ def csrf_field(token: str) -> str:
 def _error_block(error: Optional[str]) -> str:
     if not error:
         return ""
-    return f'<p class="warn">{_esc(error)}</p>'
+    return f'<p class="warn" role="alert">{_esc(error)}</p>'
 
 
 def _flash_block(message: Optional[str], error: Optional[str]) -> str:
     """Render an optional success message and/or error banner."""
     parts = []
     if message:
-        parts.append(f'<p class="ok">{_esc(message)}</p>')
+        parts.append(f'<p class="ok" role="status">{_esc(message)}</p>')
     if error:
-        parts.append(f'<p class="warn">{_esc(error)}</p>')
+        parts.append(f'<p class="warn" role="alert">{_esc(error)}</p>')
     return "".join(parts)

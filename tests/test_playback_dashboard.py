@@ -116,21 +116,22 @@ def test_mobile_css_preserves_touch_targets_and_stacks_controls():
         0
     ]
     phone = css.split("@media (max-width: 390px) {", 1)[1].split(
-        "@media (prefers-reduced-motion", 1
+        "/* --- System Accessibility Adaptations --- */", 1
     )[0]
 
     assert "min-height: 44px" in control_rule
-    assert ".playback-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }" in tablet
-    assert ".now-playing-content { grid-template-columns: 1fr; }" in phone
-    assert ".now-playing-media { width: min(176px, 100%); justify-self: center; }" in phone
+    assert "min-width: 44px" in control_rule
+    assert ".now-playing-content { grid-template-columns: 1fr;" in tablet
+    assert ".now-playing-media { width: min(240px, 100%); justify-self: center; }" in tablet
+    assert ".playback-controls { grid-template-columns: repeat(2, minmax(44px, 1fr)); }" in phone
     assert "button:focus-visible" in css
 
 
 def test_now_playing_spacing_prioritizes_artwork_separation():
     css = APP_CSS.read_text(encoding="utf-8")
     content_rule = css.split(".now-playing-content {", 1)[1].split("}", 1)[0]
-    details_rule = css.split(".now-playing dl {", 1)[1].split("}", 1)[0]
+    details_rule = css.split(".now-playing-meta {", 1)[1].split("}", 1)[0]
 
-    assert "gap: 2.5rem" in content_rule
+    assert "gap: 2.25rem" in content_rule
     assert "grid-template-columns: max-content minmax(0, 1fr)" in details_rule
     assert "column-gap: 0.8rem" in details_rule

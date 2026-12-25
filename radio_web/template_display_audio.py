@@ -28,18 +28,13 @@ def _select(name: str, options: List[Any], current: str) -> str:
 def _checkbox(name: str, checked: bool, label: str) -> str:
     mark = " checked" if checked else ""
     return (
-        f'<label><input type="checkbox" name="{_esc(name)}" value="true"{mark}> '
-        f"{_esc(label)}</label>"
+        f'<label class="check-row"><input type="checkbox" name="{_esc(name)}" value="true"{mark}> '
+        f"<span>{_esc(label)}</span></label>"
     )
 
 
 def _loudness_level_select(current: Any) -> str:
-    """Render the loudness-level ``<select>`` with integer options 0..max.
-
-    The persisted amount is a float (e.g. ``5.0``); the dropdown only offers the
-    whole integers in ``[LOUDNESS_MIN_AMOUNT, LOUDNESS_MAX_AMOUNT]``, so pick the
-    option nearest the stored value, clamped into range.
-    """
+    """Render the loudness-level ``<select>`` with integer options 0..max."""
     minimum = int(equalizer_store.LOUDNESS_MIN_AMOUNT)
     maximum = int(equalizer_store.LOUDNESS_MAX_AMOUNT)
     try:
@@ -54,7 +49,7 @@ def _loudness_level_select(current: Any) -> str:
     return (
         '<select name="loudness_amount" '
         'title="How strong the low-volume bass/treble boost is. 0 disables it; 10 is the '
-        'full Fletcher-Munson smile. The boost always tapers to nothing at full volume.">'
+        'full loudness curve. The boost always tapers to nothing at full volume.">'
         f"{options}</select>"
     )
 
@@ -68,11 +63,7 @@ def settings_page(
     message: Optional[str] = None,
     error: Optional[str] = None,
 ) -> str:
-    """Render the Display settings editor.
-
-    ``display`` carries the ``[ui]`` form fields. Presets and per-field controls
-    both post to ``/settings``; changes take effect on the next radio restart.
-    """
+    """Render the Display settings editor."""
     csrf = csrf_field(csrf_token)
     preset_options = presets or [("default", "Default")]
     animations_on = str(display.get("animations", "true")).lower() == "true"
@@ -80,8 +71,8 @@ def settings_page(
     online_artwork_on = str((artwork or {}).get("enabled", "false")).lower() == "true"
     body = (
         "<h1>Display</h1>"
-        '<p class="sub">A few safe display options. Changes take '
-        "effect after the radio restarts.</p>"
+        '<p class="sub">Display panel, theme, and cover art options. Changes take '
+        "effect after PiSonic restarts.</p>"
         f"{_flash_block(message, error)}"
         '<form method="post" action="/settings" id="display-settings">'
         f"{csrf}"
@@ -89,7 +80,7 @@ def settings_page(
         "<p><label>Display panel<br>"
         f"{_select('panel', _PANEL_OPTIONS, display.get('panel', 'st7789'))}"
         "</label></p>"
-        '<p class="note">Changing the panel type takes effect after the radio restarts. '
+        '<p class="note">Changing the panel type takes effect after PiSonic restarts. '
         "ST7789 is the default 1.69\u2033 rectangular panel; "
         "GC9A01 is the 1.28\u2033 round panel.</p>"
         "<p><label>Theme preset<br>"
@@ -107,10 +98,10 @@ def settings_page(
         f'<input type="number" name="clock_size" min="0" max="100" '
         f'value="{_esc(display.get("clock_size", "24"))}"></label></p>'
         "<p><label>Volume overlay duration (seconds)<br>"
-        f'<input type="text" name="osd_duration" '
+        f'<input type="number" name="osd_duration" min="0" max="60" step="0.1" '
         f'value="{_esc(display.get("osd_duration", "1.5"))}"></label></p>'
-        "<p><label>Preset toast duration (seconds)<br>"
-        f'<input type="text" name="toast_duration" '
+        "<p><label>Preset banner duration (seconds)<br>"
+        f'<input type="number" name="toast_duration" min="0" max="60" step="0.1" '
         f'value="{_esc(display.get("toast_duration", "1.6"))}"></label></p>'
         "</div>"
         '<div class="card"><h2>Bluetooth cover art</h2>'
@@ -122,16 +113,15 @@ def settings_page(
         "</div>"
         '<p class="btnrow">'
         '<button class="btn-primary" type="submit" form="display-settings" name="op" '
+        'value="apply">Apply and Restart PiSonic</button> '
+        '<button class="btn-secondary" type="submit" form="display-settings" name="op" '
         'value="save">Save</button> '
-        '<button class="btn-apply" type="submit" form="display-settings" name="op" '
-        'value="apply">Apply and restart radio</button> '
         '<button class="btn-danger" type="submit" form="display-settings" name="op" '
-        'value="restore">Restore defaults</button>'
+        'value="restore" data-confirm="Restore default display and cover art settings?">Restore Defaults</button>'
         "</p>"
         "</form>"
-        '<p><a href="/">Back to the dashboard</a></p>'
     )
-    return _page("Display", body)
+    return _page("Display", body, csrf_token=csrf_token)
 
 
 def audio_hardware_page(
@@ -145,17 +135,7 @@ def audio_hardware_page(
     message: Optional[str] = None,
     error: Optional[str] = None,
 ) -> str:
-    """Render the unified Audio settings form.
-
-    ``profiles`` contains id, label, kind, family, support level and compatibility
-    note values generated from the
-    :data:`radio_web.audio_hardware_store.PROFILES` catalog (the page is generic
-    over the catalog and never branches on a specific card id). ``current`` is
-    the selected profile id. ``max_volume`` is the managed maximum-volume cap.
-
-    One Apply action persists the sound-card, USB and volume settings. The EQ has
-    separate Save/Apply actions so it can be edited without interrupting playback.
-    """
+    """Render the unified Audio settings form."""
     csrf = csrf_field(csrf_token)
     kind_labels = {"i2s": "I2S DAC/amp", "onboard": "On-board audio"}
     options = []
@@ -169,9 +149,6 @@ def audio_hardware_page(
         selected = " selected" if profile_id == current else ""
         kind_note = kind_labels.get(kind, kind)
         support_note = support_labels.get(support_level, support_level)
-        # Full per-card detail carried on the option so app.js can update the
-        # note line below the select; it also stays correct without JavaScript
-        # because the currently selected card's note is rendered server-side.
         data_note = f"{family} · {kind_note} · {support_note} — {compatibility_note}"
         if selected:
             current_note = data_note
@@ -216,21 +193,20 @@ def audio_hardware_page(
         f"{csrf}"
         '<input type="hidden" name="ajax" value="">'
         '<div class="card eq-card" id="parametric-equalizer"><h2>Parametric equalizer</h2>'
-        '<p class="note">Drag a point to change bell/shelf frequency and gain. The graph previews '
+        '<p class="note">Drag a point or use arrow keys to adjust bell/shelf frequency and gain. The graph previews '
         "changes immediately; Save and Apply updates the sound live without interrupting playback. Enabling or "
-        "disabling the whole equalizer briefly restarts the radio application and all audio receivers.</p>"
+        "disabling the whole equalizer briefly restarts PiSonic and all audio receivers.</p>"
         '<div class="eq-flash" id="eq-flash" role="status" aria-live="polite"></div>'
-        '<div class="eq-toolbar"><label class="switch-label"><input type="checkbox" '
+        '<div class="eq-toolbar"><label class="check-row switch-label"><input type="checkbox" '
         'name="eq_enabled" value="true"'
-        f"{' checked' if equalizer['enabled'] else ''}> Enable equalizer</label></div>"
+        f"{' checked' if equalizer['enabled'] else ''}> <span>Enable equalizer</span></label></div>"
         '<div class="eq-loudness-row">'
         '<label class="eq-loudness-level">Loudness level '
         f"{_loudness_level_select(equalizer['loudness_amount'])}"
         "</label>"
         '<span class="note eq-loudness-hint">Boosts bass and a little treble at low '
-        "listening volumes and fades out as you turn up (Fletcher-Munson loudness "
-        "compensation). It follows the volume knob live and needs the equalizer enabled. "
-        "Set the level to 0 to turn loudness off.</span>"
+        "listening volumes and fades out as you turn up. It follows the volume knob "
+        "live and needs the equalizer enabled. Set the level to 0 to turn loudness off.</span>"
         "</div>"
         '<p class="eq-preamp" '
         'title="Set automatically to prevent clipping from your enabled bands and '
@@ -247,16 +223,16 @@ def audio_hardware_page(
         '<div class="eq-band-head" aria-hidden="true"><span></span><span>On</span><span>Curve</span>'
         "<span>Gain</span><span>Q</span><span>Frequency</span></div>"
         f'<div class="eq-bands">{"".join(band_rows)}</div>'
-        '<div class="btnrow"><button class="btn-apply" type="submit" '
+        '<div class="btnrow"><button class="btn-primary" type="submit" '
         'name="op" value="apply_equalizer">Save and Apply</button><button class="btn-danger" '
-        'name="op" value="restore_equalizer">Reset flat</button></div></div></form>'
+        'type="submit" name="op" value="restore_equalizer" '
+        'data-confirm="Reset the equalizer to flat and turn it off? All band adjustments will be cleared.">'
+        "Reset Flat</button></div></div></form>"
     )
     body = (
         "<h1>Audio</h1>"
-        '<p class="sub">Choose the sound card, USB Audio mode, and maximum volume, '
-        "then apply them together.</p>"
-        '<p class="section-links"><a href="#parametric-equalizer">Parametric equalizer</a> '
-        '&middot; <a href="#audio-output-settings">Output settings</a></p>'
+        '<p class="sub">Tune the parametric equalizer, or configure the sound card, '
+        "USB Audio mode, and maximum volume.</p>"
         f"{_flash_block(message, error)}"
         f"{equalizer_html}"
         '<form method="post" action="/audio-hardware" id="audio-hardware-form">'
@@ -273,36 +249,40 @@ def audio_hardware_page(
         "takes effect after a reboot.</p>"
         "</div>"
         '<div class="card"><h2>USB Audio mode</h2>'
-        '<p class="radio-row"><label>'
-        f'<input type="radio" name="usb_audio_mode" value="uac1"{" checked" if usb_audio_mode == "uac1" else ""}> UAC1 — maximum compatibility</label><br>'
-        '<span class="note">Stereo 48 kHz / 16-bit; recommended for broad host compatibility.</span></p>'
-        '<p class="radio-row"><label>'
-        f'<input type="radio" name="usb_audio_mode" value="uac2"{" checked" if usb_audio_mode == "uac2" else ""}> UAC2 — high-resolution mode</label><br>'
-        '<span class="note">Experimental; advertises 44.1, 48 and 96 kHz at 24-bit. Host support varies.</span></p>'
+        '<div class="radio-group">'
+        '<label class="check-row radio-row">'
+        f'<input type="radio" name="usb_audio_mode" value="uac1"{" checked" if usb_audio_mode == "uac1" else ""}> '
+        "<span><strong>UAC1 — maximum compatibility</strong><br>"
+        '<span class="note">Stereo 48 kHz / 16-bit; recommended for broad host compatibility.</span></span></label>'
+        '<label class="check-row radio-row">'
+        f'<input type="radio" name="usb_audio_mode" value="uac2"{" checked" if usb_audio_mode == "uac2" else ""}> '
+        "<span><strong>UAC2 — high-resolution mode</strong><br>"
+        '<span class="note">Experimental; advertises 44.1, 48 and 96 kHz at 24-bit. Host support varies.</span></span></label>'
+        "</div>"
         '<p class="note">Changing this mode takes effect after reboot. Disconnect and reconnect the USB host afterward.</p>'
         "</div>"
         '<div class="card"><h2>Volume</h2>'
-        "<p><label>Maximum volume (0..100)<br>"
+        "<p><label>Maximum volume (0–100)<br>"
         f'<input type="number" name="max_volume" min="0" max="100" '
         f'value="{_esc(max_volume)}"></label></p>'
         '<p class="note">The maximum volume caps the physical knob — it is '
         "safer than a fixed startup volume the knob would overwrite. It takes "
-        "effect after the radio restarts.</p>"
+        "effect after PiSonic restarts.</p>"
         "</div>"
         '<div class="card"><h2>Apply audio settings</h2>'
         '<p class="note">A sound-card or USB Audio mode change requires a device '
         "reboot. A maximum-volume-only change restarts the player. You will be "
         "asked before a required reboot.</p>"
         '<div class="btnrow">'
-        '<button class="btn-apply" type="submit" name="op" value="apply_all">'
-        "Apply changes</button>"
-        '<button class="btn-danger" type="submit" name="op" value="restore">'
-        "Restore defaults</button>"
+        '<button class="btn-primary" type="submit" name="op" value="apply_all">'
+        "Apply Changes</button>"
+        '<button class="btn-danger" type="submit" name="op" value="restore" '
+        'data-confirm="Restore default sound card, USB Audio mode, and maximum volume?">'
+        "Restore Defaults</button>"
         "</div></div>"
         "</form>"
-        '<p><a href="/">Back to the dashboard</a></p>'
     )
-    return _page("Audio", body, script="/static/app.js?v=20")
+    return _page("Audio", body, csrf_token=csrf_token)
 
 
 def audio_hardware_applied_page(
@@ -312,13 +292,7 @@ def audio_hardware_applied_page(
     detail: Optional[str] = None,
     usb_mode_changed: bool = False,
 ) -> str:
-    """Render the reboot choice after applying reboot-level audio settings.
-
-    The selection is already saved and the boot configuration edited; the change
-    only takes effect on reboot (a device-tree overlay is resolved by the
-    firmware at boot). The Reboot button reuses the maintenance ``reboot`` action
-    (which asks for the password on its own confirmation page).
-    """
+    """Render the reboot choice after applying reboot-level audio settings."""
     csrf = csrf_field(csrf_token)
     detail_html = f'<p class="note">{_esc(detail)}</p>' if detail else ""
     usb_note = (
@@ -338,14 +312,13 @@ def audio_hardware_applied_page(
         f"{csrf}"
         '<input type="hidden" name="action" value="reboot">'
         '<p class="btnrow">'
-        '<button class="btn-warning" type="submit">Reboot device…</button> '
-        '<a href="/audio-hardware">Reboot later</a></p>'
+        '<button class="btn-primary" type="submit">Reboot Device…</button> '
+        '<a class="button btn-secondary" href="/audio-hardware">Reboot Later</a></p>'
         "</form>"
         '<p class="note">Rebooting asks for your password to confirm.</p>'
         "</div>"
-        '<p><a href="/">Back to the dashboard</a></p>'
     )
-    return _page("Audio", body)
+    return _page("Audio", body, csrf_token=csrf_token)
 
 
 def adc_debug_page(
@@ -382,11 +355,13 @@ def adc_debug_page(
     body = (
         '<div id="adc-debug" data-ws-path="/debug/adc/ws">'
         "<h1>ADC debug &amp; calibration</h1>"
-        '<p class="sub">Live raw ADS1115 values and exactly how the player '
+        '<p class="sub">Live raw ADS1115 values and how PiSonic '
         "interprets the current calibration.</p>"
         f"{_flash_block(message, error)}"
-        '<p><span id="adc-connection" class="badge off">Connecting…</span> '
+        '<p class="adc-status-line"><span id="adc-connection" class="badge off">Connecting…</span> '
         '<small id="adc-updated">No sample received</small></p>'
+        '<p id="adc-capture-hint" class="note" role="status" aria-live="polite">'
+        "Capture buttons activate once live readings arrive.</p>"
         f'<section class="adc-grid">{channel_cards}</section>'
         '<form method="post" action="/debug/adc" id="adc-calibration">'
         f"{csrf}"
@@ -396,27 +371,28 @@ def adc_debug_page(
         f"{field('volume_min_input', 'Minimum')}"
         f"{field('volume_max_input', 'Maximum')}</div>"
         '<p class="btnrow"><button class="btn-secondary" type="button" data-adc-capture="volume_min_input" '
-        'data-channel="0">Capture fully down</button>'
-        '<button class="btn-secondary" type="button" data-adc-capture="volume_max_input" data-channel="0">'
-        "Capture fully up</button></p></div>"
+        'data-channel="0" disabled>Capture Fully Down</button>'
+        '<button class="btn-secondary" type="button" data-adc-capture="volume_max_input" '
+        'data-channel="0" disabled>Capture Fully Up</button></p></div>'
         '<div class="card"><h2>Button ladder</h2>'
         '<p class="note">Capture button 1 and button 6. The page derives the '
         "six-band boundaries; tune tolerance only if necessary.</p>"
         '<div class="adc-fields">'
         f"{field('button_min', 'Ladder minimum')}{field('button_max', 'Ladder maximum')}"
         f"{field('button_tolerance', 'Tolerance')}</div>"
-        '<p class="btnrow"><button class="btn-secondary" type="button" data-button-end="1" data-channel="1">'
-        'Capture button 1</button><button class="btn-secondary" type="button" data-button-end="6" '
-        'data-channel="1">Capture button 6</button></p></div>'
+        '<p class="btnrow"><button class="btn-secondary" type="button" data-button-end="1" data-channel="1" disabled>'
+        'Capture Button 1</button><button class="btn-secondary" type="button" data-button-end="6" '
+        'data-channel="1" disabled>Capture Button 6</button></p></div>'
         '<div class="card"><h2>Power switch</h2>'
         '<p class="note">Capture both positions; the midpoint becomes the threshold.</p>'
         f'<div class="adc-fields">{field("switch_threshold", "ON/OFF threshold")}</div>'
-        '<p class="btnrow"><button class="btn-secondary" type="button" data-power-end="on" data-channel="2">'
-        'Capture ON</button><button class="btn-secondary" type="button" data-power-end="off" data-channel="2">'
+        '<p class="btnrow"><button class="btn-secondary" type="button" data-power-end="on" data-channel="2" disabled>'
+        'Capture ON</button><button class="btn-secondary" type="button" data-power-end="off" data-channel="2" disabled>'
         "Capture OFF</button></p></div>"
-        '<p class="btnrow"><button class="btn-primary" type="submit" name="op" value="save">Save</button>'
-        '<button class="btn-apply" type="submit" name="op" value="apply">Save and restart radio</button>'
-        '<button class="btn-danger" type="submit" name="op" value="restore">Restore defaults</button></p>'
-        '</form><p><a href="/device">Back to Device settings</a></p></div>'
+        '<p class="btnrow"><button class="btn-primary" type="submit" name="op" value="apply">Save and Restart PiSonic</button>'
+        '<button class="btn-secondary" type="submit" name="op" value="save">Save</button>'
+        '<button class="btn-danger" type="submit" name="op" value="restore" '
+        'data-confirm="Restore default ADC calibration values?">Restore Defaults</button></p>'
+        '</form><p><a class="button btn-secondary" href="/device">Back to Device Settings</a></p></div>'
     )
-    return _page("ADC debug & calibration", body, script="/static/app.js?v=4")
+    return _page("ADC debug & calibration", body, csrf_token=csrf_token)

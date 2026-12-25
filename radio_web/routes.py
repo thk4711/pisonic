@@ -61,18 +61,20 @@ from .route_stations_sources import _sources_get, _sources_post, _stations_get, 
 # --- Handlers ---------------------------------------------------------------
 
 
-def _dashboard(_req: Request) -> Response:
+def _dashboard(req: Request) -> Response:
     status = system_status.collect()
     player = status.get("player")
     status["player"] = public_status(player if isinstance(player, dict) else {})
-    return _ok(templates.dashboard(status))
+    csrf_token = req.session.csrf_token if req.session is not None else None
+    return _ok(templates.dashboard(status, csrf_token=csrf_token))
 
 
-def _status(_req: Request) -> Response:
+def _status(req: Request) -> Response:
     status = system_status.collect()
     player = status.get("player")
     status["player"] = public_status(player if isinstance(player, dict) else {})
-    return _ok(templates.status_page(status))
+    csrf_token = req.session.csrf_token if req.session is not None else None
+    return _ok(templates.status_page(status, csrf_token=csrf_token))
 
 
 def _artwork(req: Request) -> Response:

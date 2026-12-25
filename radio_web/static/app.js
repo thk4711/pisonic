@@ -1,6 +1,89 @@
 (() => {
   "use strict";
 
+  const SOURCE_LABELS = {
+    mpd: "Internet Radio",
+    radio: "Internet Radio",
+    airplay: "AirPlay",
+    spotify: "Spotify",
+    bluetooth: "Bluetooth",
+    usb: "USB Audio",
+  };
+
+  function formatSourceLabel(source) {
+    if (typeof source !== "string" || !source) return "";
+    return SOURCE_LABELS[source] || source;
+  }
+
+  // Close the mobile navigation drawer on Escape or outside click.
+  document.querySelectorAll(".mobile-menu").forEach((menu) => {
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && menu.open) menu.open = false;
+    });
+    document.addEventListener("click", (event) => {
+      if (menu.open && !menu.contains(event.target)) menu.open = false;
+    });
+  });
+
+  // Shared accessible confirmation dialog for irreversible reset actions.
+  const confirmDialog = document.getElementById("confirm-dialog");
+  let activeConfirmResolver = null;
+
+  function askConfirmation(title, message, acceptLabel = "Confirm") {
+    if (!confirmDialog || typeof confirmDialog.showModal !== "function") {
+      return Promise.resolve(true);
+    }
+    const titleNode = document.getElementById("confirm-dialog-title");
+    const bodyNode = document.getElementById("confirm-dialog-body");
+    const acceptButton = document.getElementById("confirm-dialog-accept");
+    if (titleNode) titleNode.textContent = title || "Confirm Action";
+    if (bodyNode) bodyNode.textContent = message;
+    if (acceptButton) acceptButton.textContent = acceptLabel || "Confirm";
+    return new Promise((resolve) => {
+      activeConfirmResolver = resolve;
+      confirmDialog.showModal();
+      const cancelButton = document.getElementById("confirm-dialog-cancel");
+      if (cancelButton) cancelButton.focus();
+    });
+  }
+
+  if (confirmDialog) {
+    const finishConfirm = (accepted) => {
+      const resolver = activeConfirmResolver;
+      activeConfirmResolver = null;
+      if (confirmDialog.open) confirmDialog.close();
+      if (resolver) resolver(accepted);
+    };
+    const cancelBtn = document.getElementById("confirm-dialog-cancel");
+    const acceptBtn = document.getElementById("confirm-dialog-accept");
+    const closeBtn = confirmDialog.querySelector(".dialog-close");
+    if (cancelBtn) cancelBtn.addEventListener("click", () => finishConfirm(false));
+    if (closeBtn) closeBtn.addEventListener("click", () => finishConfirm(false));
+    if (acceptBtn) acceptBtn.addEventListener("click", () => finishConfirm(true));
+    confirmDialog.addEventListener("cancel", () => finishConfirm(false));
+    confirmDialog.addEventListener("click", (event) => {
+      if (event.target === confirmDialog) finishConfirm(false);
+    });
+
+    document.querySelectorAll("button[data-confirm]").forEach((button) => {
+      // The EQ reset button handles its own confirmation inside the AJAX flow.
+      if (button.value === "restore_equalizer") return;
+      button.addEventListener("click", (event) => {
+        if (button.dataset.confirmAccepted === "1") {
+          delete button.dataset.confirmAccepted;
+          return;
+        }
+        event.preventDefault();
+        const label = (button.textContent || "Confirm").trim();
+        askConfirmation(label, button.dataset.confirm || "Continue?", label).then((accepted) => {
+          if (!accepted) return;
+          button.dataset.confirmAccepted = "1";
+          button.click();
+        });
+      });
+    });
+  }
+
   const region = document.getElementById("now-playing");
 
   let refreshRequest = null;
@@ -76,13 +159,13 @@
     if (unavailable) {
       unavailable.hidden = available;
       unavailable.textContent = unavailableMessage ||
-        "Player status unavailable — the radio process may be starting or stopped.";
+        "Player status unavailable — PiSonic may be starting or stopped.";
     }
     if (details) details.hidden = !available;
 
     const power = region.querySelector("[data-player-power]");
-    if (player.power === true) setBadge(power, "on", true);
-    else if (player.power === false) setBadge(power, "off", false);
+    if (player.power === true) setBadge(power, "Power On", true);
+    else if (player.power === false) setBadge(power, "Power Off", false);
     else setBadge(power, "Unknown", false);
     setBadge(
       region.querySelector("[data-player-playing]"),
@@ -90,8 +173,14 @@
       playing === true,
     );
 
+    const sourceLabel = formatSourceLabel(player.active_source);
+    const sourceEl = region.querySelector("[data-player-source]");
+    if (sourceEl) {
+      sourceEl.textContent = sourceLabel;
+      sourceEl.hidden = !sourceLabel;
+    }
+
     const values = {
-      "[data-player-source]": typeof player.active_source === "string" ? player.active_source : "",
       "[data-player-name]": typeof metadata.name === "string" ? metadata.name : "",
       "[data-player-title]": typeof metadata.title === "string" ? metadata.title : "",
       "[data-player-album]": typeof metadata.album === "string" ? metadata.album : "",
@@ -135,17 +224,20 @@
     if (controlStatus) {
       controlStatus.dataset.defaultMessage = !available
         ? "Playback controls unavailable."
-        : !powerOn ? "Playback controls disabled while power is off." : "";
+        : !powerOn
+          ? "Playback controls disabled while power is off."
+          : "";
     }
 
-    const sources = player.sources;
     document.querySelectorAll("[data-player-source-state]").forEach((element) => {
-      const source = element.dataset.playerSourceState;
-      const entry = isObject(sources[source]) ? sources[source] : {};
       if (!available) {
         element.textContent = "—";
         element.className = "";
-      } else if (source === player.active_source && entry.playing === true) {
+        return;
+      }
+      const key = element.dataset.playerSourceState;
+      const entry = player.sources[key] || {};
+      if (key === player.active_source && entry.playing === true) {
         setBadge(element, "Active", true);
       } else if (entry.playing === true) {
         setBadge(element, "Playing", true);
@@ -211,7 +303,7 @@
 
     controlRequestInFlight = true;
     controlFailed = false;
-    controlMessage = `Sending ${label.toLowerCase()} command...`;
+    controlMessage = `Sending ${label.toLowerCase()} command…`;
     syncPlaybackControls();
     try {
       const response = await fetch(path, {
@@ -231,7 +323,7 @@
       await refreshNowPlaying(true);
     } catch (_error) {
       controlFailed = true;
-      controlMessage = "The playback command could not reach the radio.";
+      controlMessage = "The playback command could not reach PiSonic.";
     } finally {
       controlRequestInFlight = false;
       syncPlaybackControls();
@@ -289,19 +381,22 @@
       add("text", { x: 48, y: y + 4, class: "eq-axis-label", "text-anchor": "end" }, `${db}`);
     });
     const curve = add("path", { class: "eq-curve" });
-    const points = bands.map((band, index) => add("circle", { r: 8, fill: colors[index], class: "eq-point", tabindex: 0 }));
+    const hitPoints = bands.map(() => add("circle", { r: 24, class: "eq-point-hit", "aria-hidden": "true" }));
+    const points = bands.map((_band, index) => add("circle", {
+      r: 9,
+      fill: colors[index],
+      class: "eq-point",
+      tabindex: 0,
+      role: "slider",
+      "aria-label": `Band ${index + 1} frequency and gain`,
+    }));
     const enabledControl = document.querySelector('[name="eq_enabled"]');
-    const preampDisplay = document.querySelector('[data-eq-preamp]');
+    const preampDisplay = document.querySelector("[data-eq-preamp]");
     const loudnessAmountControl = document.querySelector('[name="loudness_amount"]');
     const resetControl = document.querySelector('[value="restore_equalizer"]');
     const flatFrequencies = [60, 120, 250, 500, 1000, 2000, 4000, 8000, 12000, 16000];
-    // Preview loudness at a representative low volume so the graph shows the
-    // boost shape; on the device the boost tapers live with the volume knob.
-    // Keep these in sync with radio_equalizer.c and equalizer_store.py.
     const LOUDNESS_PREVIEW_VOLUME = 25;
     const LOUDNESS_MAX_AMOUNT = 10;
-    // Preamp headroom range and the worst-case loudness low-shelf boost, mirroring
-    // equalizer_store.computed_preamp_db so the read-only field matches the server.
     const LOUDNESS_LOW_MAX_DB = 10;
     const PREAMP_MIN_DB = -24;
     const PREAMP_MAX_DB = 0;
@@ -364,8 +459,6 @@
         gain: LOUDNESS_HIGH.maxDb * scale, q: LOUDNESS_HIGH.q };
       return magnitude(low, frequency) + magnitude(high, frequency);
     }
-    // Mirror equalizer_store.computed_preamp_db: reserve headroom for the largest
-    // boost in the chain (enabled band gains + the worst-case loudness low shelf).
     function computedPreamp(values) {
       if (!enabledControl.checked) return 0;
       let boost = 0;
@@ -381,8 +474,6 @@
       const values = bands.map(bandValues);
       const equalizerEnabled = enabledControl.checked;
       const preamp = computedPreamp(values);
-      // The preamp is an automatic, informational read-out (plain text, not a
-      // form field): the server recomputes it, so we only mirror it here.
       if (preampDisplay) preampDisplay.textContent = (Math.round(preamp * 10) / 10).toFixed(1);
       let path = "";
       for (let pixel = left; pixel <= right; pixel += 3) {
@@ -396,19 +487,20 @@
       curve.setAttribute("d", path);
       values.forEach((value, index) => {
         const interactive = equalizerEnabled && value.enabled;
-        points[index].setAttribute("cx", xForFrequency(value.frequency));
-        points[index].setAttribute("cy", yForDb(["high_pass", "low_pass"].includes(value.type) ? 0 : value.gain));
+        const cx = xForFrequency(value.frequency);
+        const cy = yForDb(["high_pass", "low_pass"].includes(value.type) ? 0 : value.gain);
+        points[index].setAttribute("cx", cx);
+        points[index].setAttribute("cy", cy);
         points[index].setAttribute("opacity", interactive ? "1" : "0.35");
         points[index].setAttribute("tabindex", interactive ? "0" : "-1");
         points[index].setAttribute("aria-disabled", interactive ? "false" : "true");
+        points[index].setAttribute("aria-valuetext", `${Math.round(value.frequency)} Hz, ${value.gain.toFixed(1)} dB`);
         points[index].classList.toggle("enabled", interactive);
+        hitPoints[index].setAttribute("cx", cx);
+        hitPoints[index].setAttribute("cy", cy);
+        hitPoints[index].classList.toggle("enabled", interactive);
       });
     }
-    // When the equalizer is disabled, gray out and disable the dependent
-    // controls (loudness level and the per-band inputs) so it is clear they
-    // only take effect with the equalizer on. The Enable checkbox and the
-    // Save/Apply/Reset buttons stay active so the user can still turn the
-    // equalizer off and save.
     const eqCard = document.getElementById("parametric-equalizer");
     function dependentFields() {
       const dependents = [];
@@ -430,29 +522,56 @@
       const band = bands[index];
       band.querySelector('[name$="_frequency"]').value = String(Math.round(frequencyForX(x)));
       const type = band.querySelector('[name$="_type"]').value;
-      if (!['high_pass', 'low_pass'].includes(type)) band.querySelector('[name$="_gain_db"]').value = (Math.round(dbForY(y) * 10) / 10).toFixed(1);
+      if (!["high_pass", "low_pass"].includes(type)) {
+        band.querySelector('[name$="_gain_db"]').value = (Math.round(dbForY(y) * 10) / 10).toFixed(1);
+      }
       redraw();
     }
-    points.forEach((point, index) => point.addEventListener("pointerdown", (event) => {
-      if (!pointEnabled(index)) return;
-      point.setPointerCapture(event.pointerId); drag(index, event);
-      const move = (moveEvent) => {
-        if (pointEnabled(index)) drag(index, moveEvent);
-      };
-      point.addEventListener("pointermove", move);
-      point.addEventListener("pointerup", () => point.removeEventListener("pointermove", move), { once: true });
-    }));
-    bands.forEach((band) => band.addEventListener("input", redraw));
-    enabledControl.addEventListener("input", () => { syncDependentState(); redraw(); });
-    if (loudnessAmountControl) {
-      loudnessAmountControl.addEventListener("input", redraw);
-      loudnessAmountControl.addEventListener("change", redraw);
+    function bindPointerDrag(target, index) {
+      target.addEventListener("pointerdown", (event) => {
+        if (!pointEnabled(index)) return;
+        target.setPointerCapture(event.pointerId);
+        drag(index, event);
+        const move = (moveEvent) => {
+          if (pointEnabled(index)) drag(index, moveEvent);
+        };
+        target.addEventListener("pointermove", move);
+        target.addEventListener("pointerup", () => target.removeEventListener("pointermove", move), { once: true });
+      });
     }
-    // Reset the controls and graph immediately on pointer activation. The form
-    // submission still performs the authoritative server-side reset/apply; this
-    // prevents the old curve and dragged dot positions lingering while service
-    // restarts are in progress.
-    resetControl.addEventListener("click", () => {
+    points.forEach((point, index) => {
+      bindPointerDrag(point, index);
+      bindPointerDrag(hitPoints[index], index);
+      point.addEventListener("keydown", (event) => {
+        if (!pointEnabled(index)) return;
+        const band = bands[index];
+        const freqInput = band.querySelector('[name$="_frequency"]');
+        const gainInput = band.querySelector('[name$="_gain_db"]');
+        const type = band.querySelector('[name$="_type"]').value;
+        const fine = event.shiftKey;
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault();
+          const factor = fine ? 1.01 : 1.05;
+          const current = Number(freqInput.value) || 1000;
+          const next = event.key === "ArrowRight" ? current * factor : current / factor;
+          freqInput.value = String(Math.max(20, Math.min(20000, Math.round(next))));
+          redraw();
+        } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !["high_pass", "low_pass"].includes(type)) {
+          event.preventDefault();
+          const step = fine ? 0.1 : 0.5;
+          const current = Number(gainInput.value) || 0;
+          const next = event.key === "ArrowUp" ? current + step : current - step;
+          gainInput.value = Math.max(-15, Math.min(15, Math.round(next * 10) / 10)).toFixed(1);
+          redraw();
+        } else if ((event.key === "0" || event.key === "Home") && !["high_pass", "low_pass"].includes(type)) {
+          event.preventDefault();
+          gainInput.value = "0.0";
+          redraw();
+        }
+      });
+    });
+
+    function resetEqualizerFields() {
       enabledControl.checked = false;
       if (loudnessAmountControl) loudnessAmountControl.value = "0";
       bands.forEach((band, index) => {
@@ -465,33 +584,28 @@
       });
       syncDependentState();
       redraw();
-    });
-    // Progressive enhancement: submit the EQ form via fetch so the page never
-    // reloads and the user keeps their scroll position at the equalizer. The
-    // three buttons share one form, so record which op was pressed; a hidden
-    // ajax field tells the server to answer with JSON instead of a redirect.
-    // Any network/parse failure falls back to a native submit so no-JS and
-    // error paths still work.
+    }
+
+    bands.forEach((band) => band.addEventListener("input", redraw));
+    enabledControl.addEventListener("input", () => { syncDependentState(); redraw(); });
+    if (loudnessAmountControl) {
+      loudnessAmountControl.addEventListener("input", redraw);
+      loudnessAmountControl.addEventListener("change", redraw);
+    }
+
     const eqForm = document.getElementById("equalizer-form");
     const eqFlash = document.getElementById("eq-flash");
     const ajaxField = eqForm ? eqForm.querySelector('[name="ajax"]') : null;
     if (eqForm && ajaxField) {
       let pendingOp = "apply_equalizer";
       let submitting = false;
-      eqForm.querySelectorAll('button[name="op"]').forEach((button) => {
-        button.addEventListener("click", () => { pendingOp = button.value; });
-      });
       const showFlash = (message, ok) => {
         if (!eqFlash) return;
         eqFlash.textContent = message;
         eqFlash.className = `eq-flash ${ok ? "ok" : "warn"}`;
       };
-      eqForm.addEventListener("submit", async (event) => {
+      async function submitEqForm() {
         if (submitting) return;
-        event.preventDefault();
-        // Disabled fields are omitted from FormData; the server needs every band
-        // value even when the equalizer is off, so momentarily re-enable the
-        // dependents while snapshotting the form, then restore the gray-out.
         const on = enabledControl.checked;
         dependentFields().forEach((field) => { field.disabled = false; });
         const body = new URLSearchParams(new FormData(eqForm));
@@ -499,7 +613,7 @@
         body.set("op", pendingOp);
         body.set("ajax", "1");
         submitting = true;
-        showFlash(pendingOp === "apply_equalizer" ? "Applying…" : "Saving…", true);
+        showFlash(pendingOp === "apply_equalizer" ? "Applying…" : "Resetting…", true);
         let payload;
         try {
           const response = await fetch("/audio-hardware", {
@@ -514,8 +628,6 @@
           payload = await response.json();
           if (!response.ok || typeof payload.ok !== "boolean") throw new Error("bad response");
         } catch (_error) {
-          // Fall back to a full submit (also handles a 403/redirect that is not JSON).
-          // Re-enable dependents so a disabled equalizer still posts every band.
           submitting = false;
           ajaxField.value = "";
           dependentFields().forEach((field) => { field.disabled = false; });
@@ -524,11 +636,32 @@
         }
         submitting = false;
         showFlash(payload.message || (payload.ok ? "Done." : "Could not apply the equalizer."), payload.ok);
+      }
+
+      eqForm.querySelectorAll('button[name="op"]').forEach((button) => {
+        button.addEventListener("click", (event) => {
+          pendingOp = button.value;
+          if (button === resetControl && button.dataset.confirm) {
+            event.preventDefault();
+            askConfirmation("Reset Flat", button.dataset.confirm, "Reset Flat").then((accepted) => {
+              if (!accepted) return;
+              resetEqualizerFields();
+              submitEqForm();
+            });
+          }
+        });
+      });
+
+      eqForm.addEventListener("submit", (event) => {
+        if (submitting) return;
+        event.preventDefault();
+        submitEqForm();
       });
     }
     syncDependentState();
     redraw();
   }
+
   const wizard = document.getElementById("firmware-wizard");
   if (wizard) {
     const open = document.getElementById("firmware-update-open");
@@ -555,8 +688,8 @@
       installing: "Writing the inactive firmware slot…",
       syncing: "Syncing firmware to storage…",
       preparing_trial_boot: "Preparing the new firmware for a trial boot…",
-      rebooting: "Installation complete. Waiting for the radio to reboot…",
-      checking_health: "The radio is back. Checking the new firmware…",
+      rebooting: "Installation complete. Waiting for PiSonic to reboot…",
+      checking_health: "PiSonic is back. Checking the new firmware…",
       accepted: "Update complete. The new firmware is active.",
       trial_failed: "The new firmware failed health checks. Automatic recovery continues…",
       automatic_rollback: "Recovery complete. The previous firmware is active.",
@@ -641,7 +774,7 @@
         if (status.state === "automatic_rollback") return finish(labels.automatic_rollback, true);
         if (["failed", "reboot_failed"].includes(status.state)) return fail(status.result || labels[status.state]);
       } catch (_error) {
-        phase.textContent = "Waiting for the radio to restart and reconnect…";
+        phase.textContent = "Waiting for PiSonic to restart and reconnect…";
         detail.textContent = "Temporary connection failures are expected during reboot.";
       }
       statusTimer = window.setTimeout(() => pollTracking(token, restoring), 2500);
@@ -703,7 +836,7 @@
         });
         payload = await response.json();
       } catch (_error) {
-        password.setCustomValidity("The radio could not confirm the password. Try again.");
+        password.setCustomValidity("PiSonic could not confirm the password. Try again.");
         password.reportValidity();
         return;
       }
@@ -738,6 +871,7 @@
   }
 
   document.querySelectorAll(".maintenance-dialog").forEach((dialog) => {
+    if (dialog.id === "confirm-dialog") return;
     const opener = document.getElementById(dialog.id === "backup-dialog" ? "backup-open" : "restore-open");
     const firstInput = dialog.querySelector('input:not([type="hidden"])');
     const close = () => {
@@ -761,14 +895,29 @@
   if (!debug) return;
   const connection = document.getElementById("adc-connection");
   const updated = document.getElementById("adc-updated");
+  const captureHint = document.getElementById("adc-capture-hint");
+  const captureButtons = [...debug.querySelectorAll("[data-adc-capture], [data-button-end], [data-power-end]")];
   const latest = {};
   const captures = {};
   let retryTimer;
+
+  function syncCaptureButtons(live) {
+    captureButtons.forEach((button) => {
+      const value = latest[button.dataset.channel];
+      button.disabled = !live || !Number.isFinite(value);
+    });
+    if (captureHint) {
+      captureHint.textContent = live
+        ? "Live readings active. Use any capture button to record the current reading."
+        : "Capture buttons activate once live readings arrive.";
+    }
+  }
 
   function setConnection(label, online) {
     connection.textContent = label;
     connection.classList.toggle("on", online);
     connection.classList.toggle("off", !online);
+    if (!online) syncCaptureButtons(false);
   }
 
   function updateChannel(number, data) {
@@ -807,6 +956,7 @@
         Object.entries(sample.channels || {}).forEach(([number, data]) => {
           updateChannel(number, data);
         });
+        syncCaptureButtons(true);
         updated.textContent = `Updated ${new Date().toLocaleTimeString()}`;
       } catch (_error) {
         setConnection("Invalid sample", false);
@@ -822,8 +972,11 @@
 
   function reading(button) {
     const value = latest[button.dataset.channel];
-    if (!Number.isFinite(value)) window.alert("No live reading is available yet.");
-    return Number.isFinite(value) ? value : null;
+    if (!Number.isFinite(value)) {
+      if (captureHint) captureHint.textContent = "No live reading is available yet for that channel.";
+      return null;
+    }
+    return value;
   }
 
   debug.querySelectorAll("[data-adc-capture]").forEach((button) => {
@@ -864,5 +1017,6 @@
       }
     });
   });
+  syncCaptureButtons(false);
   connect();
 })();

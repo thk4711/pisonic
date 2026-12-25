@@ -119,6 +119,72 @@ def test_mpc_timeout_is_bounded_failure(monkeypatch):
     assert _service()._run_mpc_command("play") is None
 
 
+def test_mpc_timeout_arms_backoff_and_suppresses_background_polls(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(mpd_service, "monotonic", lambda: now[0])
+    run = mock.Mock(side_effect=subprocess.TimeoutExpired("mpc", mpd_service.MPC_COMMAND_TIMEOUT))
+    monkeypatch.setattr(mpd_service.subprocess, "run", run)
+    service = _service()
+
+    assert service.get_play_state() is False
+    assert run.call_count == 1
+    # Immediate background polls and standby stop fail fast without spawning mpc.
+    assert service.get_play_state() is False
+    assert service.set_play_state(False) is False
+    service.check_state(True)
+    assert run.call_count == 1
+
+    # Explicit user play/preset probes immediately even during backoff.
+    assert service.play_index(1) is False
+    assert run.call_count == 2  # only 'clear' ran; 'add' and 'play' were skipped
+
+    # After backoff expires, recovery clears backoff on the first successful call.
+    now[0] += mpd_service.MPC_UNHEALTHY_BACKOFF + 1.0
+    run.side_effect = None
+    run.return_value = subprocess.CompletedProcess([], 0, stdout="[playing]\n", stderr="")
+    assert service.get_play_state() is True
+    assert run.call_count == 3
+
+
+def test_check_state_stops_after_status_timeout(monkeypatch):
+    now = [50.0]
+    monkeypatch.setattr(mpd_service, "monotonic", lambda: now[0])
+    run = mock.Mock(side_effect=subprocess.TimeoutExpired("mpc", mpd_service.MPC_COMMAND_TIMEOUT))
+    monkeypatch.setattr(mpd_service.subprocess, "run", run)
+    service = _service()
+
+    service.check_state(True)
+    assert run.call_count == 1
+
+
+def test_shipped_mpd_conf_bounds_curl_stalls():
+    from pathlib import Path
+
+    text = Path("buildroot/external/board/radio/rootfs-overlay/etc/mpd.conf").read_text(
+        encoding="utf-8"
+    )
+    for setting in (
+        'plugin          "curl"',
+        "connect_timeout",
+        "low_speed_limit",
+        "low_speed_time",
+        'tcp_keepalive   "yes"',
+        "tcp_keepidle",
+        "tcp_keepintvl",
+    ):
+        assert setting in text
+
+
+def test_s50mpd_escalates_to_sigkill():
+    from pathlib import Path
+
+    text = Path("buildroot/external/board/radio/rootfs-overlay/etc/init.d/S50mpd").read_text(
+        encoding="utf-8"
+    )
+    assert "kill -TERM" in text
+    assert "kill -KILL" in text
+
+
 def test_metadata_filters_status_lines_and_uses_station_logo(monkeypatch):
     service = _service()
     service.get_play_state = mock.Mock(return_value=True)

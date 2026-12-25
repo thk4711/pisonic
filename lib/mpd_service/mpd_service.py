@@ -2,6 +2,7 @@ import logging
 import os
 import subprocess
 import threading
+from time import monotonic
 from typing import List, Optional
 
 from music_source import Metadata, MusicSource
@@ -9,6 +10,7 @@ from utilities import MANAGED_CONFIG_DIR, UtilityLibrary
 
 logger = logging.getLogger(__name__)
 MPC_COMMAND_TIMEOUT = 2.0
+MPC_UNHEALTHY_BACKOFF = 5.0
 
 utility = UtilityLibrary()
 
@@ -45,12 +47,23 @@ class MPDService(MusicSource):
         ]
         self._station_lock = threading.RLock()
         self._stop = threading.Event()
+        self._unhealthy_until = 0.0
         self.current_station = 0
         self.desired_play_state = False
         self.metadata = Metadata(name="", title="", cover="", md5="", state=False)
         # Start the thread to ensure desired play state in background
         self.player_thread = threading.Thread(target=self.ensure_desired_play_state, daemon=True)
         self.player_thread.start()
+
+    def _in_backoff(self) -> bool:
+        """Return True while recent mpc timeouts suppress background polling."""
+        return monotonic() < getattr(self, "_unhealthy_until", 0.0)
+
+    def _mark_unhealthy(self) -> None:
+        self._unhealthy_until = monotonic() + MPC_UNHEALTHY_BACKOFF
+
+    def _clear_backoff(self) -> None:
+        self._unhealthy_until = 0.0
 
     def _run_mpc_command(self, command: str) -> Optional[str]:
         """Run an ``mpc`` subcommand and return its stripped stdout.
@@ -62,6 +75,8 @@ class MPDService(MusicSource):
             str or None: The command's stdout, or ``None`` when it could not be
             run.
         """
+        if self._in_backoff():
+            return None
         try:
             result = subprocess.run(
                 ["mpc"] + command.split(),
@@ -69,10 +84,20 @@ class MPDService(MusicSource):
                 text=True,
                 timeout=MPC_COMMAND_TIMEOUT,
             )
+            self._clear_backoff()
             if result.returncode != 0:
                 logger.error(f"mpc command failed: {result.stderr.strip()}")
                 return None
             return result.stdout.strip()
+        except subprocess.TimeoutExpired:
+            self._mark_unhealthy()
+            logger.error(
+                "mpc command %r timed out after %.1fs; backing off for %.1fs",
+                command,
+                MPC_COMMAND_TIMEOUT,
+                MPC_UNHEALTHY_BACKOFF,
+            )
+            return None
         except Exception as e:
             logger.exception(f"Error running mpc command: {e}")
             return None
@@ -100,6 +125,8 @@ class MPDService(MusicSource):
         Returns:
             bool: True if MPD is playing, False otherwise.
         """
+        if self._in_backoff():
+            return False
         status = self._run_mpc_command("status")
         if status is None:
             logger.warning("Unable to get status from MPD.")
@@ -121,6 +148,7 @@ class MPDService(MusicSource):
             # turn a rejected Play into a later, unacknowledged restart.
             self.desired_play_state = False
             if should_play:
+                self._clear_backoff()
                 logger.info("Setting MPD to play state.")
                 result = self._run_mpc_command("play")
             else:
@@ -153,6 +181,7 @@ class MPDService(MusicSource):
             # A partially replaced queue is not the last confirmed station.
             # Do not let the watchdog start it after clear/add/play failed.
             self.desired_play_state = False
+            self._clear_backoff()
             for command in ("clear", f"add {station['url']}", "play"):
                 if self._run_mpc_command(command) is None:
                     return False
@@ -230,8 +259,12 @@ class MPDService(MusicSource):
         Args:
             desired_state (bool): The desired play state.
         """
+        if self._in_backoff():
+            return
         try:
             status = self.get_play_state()
+            if self._in_backoff():
+                return
             if status != desired_state:
                 self.set_play_state(desired_state)
         except Exception as e:

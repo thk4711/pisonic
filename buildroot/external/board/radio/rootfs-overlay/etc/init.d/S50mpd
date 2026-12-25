@@ -6,6 +6,13 @@ DAEMON=mpd
 MPD_CONF=/etc/mpd.conf
 PIDFILE=/run/mpd/mpd.pid
 
+is_mpd() {
+	case "$1" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	[ "$1" -gt 1 ] && kill -0 "$1" 2>/dev/null && [ "$(cat "/proc/$1/comm" 2>/dev/null || true)" = "mpd" ]
+}
+
 case "$1" in
 	start)
 		# Feature flag gate: the web UI can disable the
@@ -15,17 +22,47 @@ case "$1" in
 			exit 0
 		fi
 		printf 'Starting %s: ' "$DAEMON"
+		if [ -f "$PIDFILE" ]; then
+			pid=$(cat "$PIDFILE" 2>/dev/null || true)
+			if is_mpd "$pid"; then
+				echo "already running"
+				exit 0
+			fi
+			rm -f "$PIDFILE"
+		fi
 		mkdir -p /run/mpd /var/lib/mpd/playlists
 		chown -R mpd:mpd /run/mpd /var/lib/mpd 2>/dev/null || true
 		if start-stop-daemon -S -q -x /usr/bin/mpd -- "$MPD_CONF"; then
 			echo "OK"
 		else
 			echo "FAIL"
+			exit 1
 		fi
 		;;
 	stop)
 		printf 'Stopping %s: ' "$DAEMON"
-		start-stop-daemon -K -q -p "$PIDFILE" 2>/dev/null || killall mpd 2>/dev/null
+		pid=$(cat "$PIDFILE" 2>/dev/null || true)
+		if is_mpd "$pid"; then
+			kill -TERM "$pid" 2>/dev/null || true
+			i=0
+			while is_mpd "$pid" && [ "$i" -lt 10 ]; do
+				sleep 0.5
+				i=$((i + 1))
+			done
+			if is_mpd "$pid"; then
+				# A deadlocked MPD blocks SIGTERM on its signalfd loop.
+				kill -KILL "$pid" 2>/dev/null || true
+				i=0
+				while is_mpd "$pid" && [ "$i" -lt 10 ]; do
+					sleep 0.2
+					i=$((i + 1))
+				done
+			fi
+		elif killall -TERM mpd 2>/dev/null; then
+			sleep 1
+			killall -KILL mpd 2>/dev/null || true
+		fi
+		rm -f "$PIDFILE"
 		echo "OK"
 		;;
 	restart|reload)

@@ -297,12 +297,16 @@ class TestTemplates:
 
     def test_page_uses_shared_application_shell(self):
         html = templates.dashboard(self._status())
-        assert 'href="/static/app.css?v=24"' in html
+        assert 'href="/static/app.css?v=25"' in html
         assert 'href="/static/PiSonic-Logo.svg?v=3"' in html
         assert 'src="/static/PiSonic-Logo.svg?v=3"' in html
         assert 'class="site-header"' in html
         assert 'aria-label="Main navigation"' in html
         assert 'aria-label="Quick navigation"' in html
+        assert 'id="primary-nav-group-0">Playback</p>' in html
+        assert 'id="primary-nav-group-1">Configuration</p>' in html
+        assert 'id="mobile-nav-group-0">Playback</p>' in html
+        assert 'class="nav-group-items"' in html
         assert 'aria-current="page"' in html
         assert 'class="skip-link"' in html
         assert 'src="/static/app.js?v=21"' in html
@@ -322,6 +326,11 @@ class TestTemplates:
         nav_rule = text.split(".primary-nav a,\n.mobile-nav a {", 1)[1].split("}", 1)[0]
         assert "min-height: 44px" in nav_rule
         assert "border-radius: var(--radius-control)" in nav_rule
+        section_rule = text.split(".nav-group-label {", 1)[1].split("}", 1)[0]
+        assert "color: var(--nav-section);" in section_rule
+        assert ".nav-group-label::after {" in text
+        items_rule = text.split(".nav-group-items {", 1)[1].split("}", 1)[0]
+        assert "border-left:" in items_rule
         assert "@media (prefers-reduced-transparency: reduce)" in text
         assert "@media (prefers-contrast: more)" in text
         assert "@media (prefers-reduced-motion: reduce)" in text
@@ -361,6 +370,8 @@ class TestTemplates:
                 ("ink on bg", tokens["--ink"], tokens["--bg"], 4.5),
                 ("ink on surface", tokens["--ink"], tokens["--surface"], 4.5),
                 ("muted on surface", tokens["--muted"], tokens["--surface"], 4.5),
+                ("nav-section on surface", tokens["--nav-section"], tokens["--surface"], 4.5),
+                ("nav-section on bg", tokens["--nav-section"], tokens["--bg"], 4.5),
                 ("brand-text on surface", tokens["--brand-text"], tokens["--surface"], 4.5),
                 ("white on brand-fill", "#ffffff", tokens["--brand-fill"], 4.5),
                 ("white on brand-fill-hover", "#ffffff", tokens["--brand-fill-hover"], 4.5),

@@ -10,7 +10,7 @@ import html
 import re
 from typing import Any, Optional, Tuple
 
-CSS_ASSET_VERSION = "24"
+CSS_ASSET_VERSION = "25"
 JS_ASSET_VERSION = "21"
 LOGO_ASSET_VERSION = "3"
 
@@ -138,17 +138,18 @@ def _fmt_seconds_ago(seconds: Optional[float]) -> str:
     return _esc(f"{seconds:.0f}s ago")
 
 
-def _nav_sections(title: str) -> str:
+def _nav_sections(title: str, id_prefix: str = "nav") -> str:
     sections = []
-    for heading, items in _NAV_GROUPS:
+    for index, (heading, items) in enumerate(_NAV_GROUPS):
+        heading_id = _esc(f"{id_prefix}-group-{index}")
         links = []
         for item_title, path, label in items:
             current = ' aria-current="page"' if title == item_title else ""
             links.append(f'<a href="{path}"{current}>{_esc(label)}</a>')
         sections.append(
-            '<div class="nav-group">'
-            f'<p class="nav-group-label">{_esc(heading)}</p>'
-            f"{''.join(links)}"
+            f'<div class="nav-group" role="group" aria-labelledby="{heading_id}">'
+            f'<p class="nav-group-label" id="{heading_id}">{_esc(heading)}</p>'
+            f'<div class="nav-group-items">{"".join(links)}</div>'
             "</div>"
         )
     return "".join(sections)
@@ -186,7 +187,8 @@ def _page(
 ) -> str:
     """Wrap page ``body`` in the shared responsive application shell."""
     page_class = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
-    nav_markup = _nav_sections(title)
+    mobile_nav_markup = _nav_sections(title, "mobile-nav")
+    primary_nav_markup = _nav_sections(title, "primary-nav")
     auth_markup = _auth_control(title, csrf_token)
     script_tag = f'<script src="{_esc(script)}" defer></script>' if script else ""
     return (
@@ -211,10 +213,10 @@ def _page(
         '<details class="mobile-menu">'
         '<summary class="button btn-secondary menu-toggle" aria-label="All sections">Menu</summary>'
         '<div class="mobile-menu-panel">'
-        f'<nav class="mobile-nav" aria-label="All sections">{nav_markup}</nav>'
+        f'<nav class="mobile-nav" aria-label="All sections">{mobile_nav_markup}</nav>'
         f'<div class="mobile-menu-footer">{auth_markup}</div>'
         "</div></details></div></div>"
-        f'<nav class="primary-nav" aria-label="Main navigation">{nav_markup}</nav>'
+        f'<nav class="primary-nav" aria-label="Main navigation">{primary_nav_markup}</nav>'
         f'<div class="sidebar-footer">{auth_markup}</div>'
         "</div></header>"
         '<div class="app-content">'

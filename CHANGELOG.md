@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-26
+
+### Build provenance
+- Buildroot 2026.05.2 at `72d9d4fa636a371ef9eb99c92a735ce9f6d829d5`.
+- shairport-sync development source at
+  `78eb528bac5a8fd8cc4cfe5b5023cce43fb063a6`.
+- go-librespot v0.9.0 source archive SHA-256:
+  `9e4e1ab1871267ba5cace600a7b3025681b5177195ce9a246e5c91e63b021328`.
+
+### Changed
+- **Web control panel redesign and accessibility.** Replaced the top bar with a
+  responsive desktop sidebar shell, compact mobile drawer, four-item mobile
+  bottom tab bar, and shell-level Sign In / Sign Out controls with CSRF tokens.
+  Visually separated Playback and Configuration section headings from menu items
+  with a dedicated accent token, hairline rule, and indented item rail.
+- **Visual design and accessibility preferences.** Refreshed light and dark
+  color tokens to meet WCAG AA contrast, added dark-mode styling to
+  `PiSonic-Logo.svg`, added support for reduced-motion, reduced-transparency,
+  and high-contrast preferences, and enforced 44px touch targets.
+- **Interaction and form ergonomics.** Redesigned the Now Playing stage with SVG
+  transport icons, status pills, and readable source labels; added a shared
+  accessible confirmation dialog for destructive resets (including AJAX
+  equalizer reset); added keyboard arrow/reset controls and larger hit targets
+  for parametric equalizer points; disabled ADC calibration capture until live
+  WebSocket readings arrive with inline status hints instead of `window.alert()`;
+  and moved Device settings Save/Restore controls inside the settings form
+  before the Root Password card.
+
+### Reliability
+- **Supervisor MPD health monitoring.** `appliance_supervisor` now periodically
+  probes MPD's protocol banner when internet radio is enabled, restarts
+  `S50mpd` with exponential backoff after consecutive probe failures, and
+  performs an immediate MPD health check when recycling the player after a
+  heartbeat timeout.
+
+### Fixed
+- **MPD stream stalls and unresponsive stop handling.** Configured curl
+  connect/low-speed timeouts and TCP keepalive in `mpd.conf` so stalled or
+  dropped streams abort instead of hanging MPD; hardened `S50mpd` to verify
+  the PID belongs to `mpd`, clean stale PID files, and escalate from SIGTERM
+  to SIGKILL if MPD deadlocks; and added an unhealthy backoff window in
+  `MPDService` after `mpc` timeouts so background polling fails fast while
+  explicit user play/preset requests probe immediately.
+
+### Security
+- Documented a temporary `pip-audit` exception for `CVE-2026-137940`
+  (`GHSA-rr9w-vmjp-9cg9`) in `pillow==13.0.0` while no upstream fix exists on
+  PyPI, with regression tests enforcing that `PIL.ImageMath` remains unused
+  across first-party code and that CI and target audit configs stay in sync.
+
 ## [0.4.2] - 2026-12-18
 
 ### Build provenance

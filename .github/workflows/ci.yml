@@ -19,8 +19,8 @@ jobs:
         with:
           python-version: '3.14'
       - run: pip install --require-hashes -r requirements-dev.txt
-      - run: python -m pip_audit --strict --disable-pip --no-deps -r requirements-dev.txt
-      - run: python -m pip_audit --strict --disable-pip --no-deps -r requirements-runtime.txt
+      - run: python -m pip_audit --strict --disable-pip --no-deps --ignore-vuln CVE-2026-137940 -r requirements-dev.txt
+      - run: python -m pip_audit --strict --disable-pip --no-deps --ignore-vuln CVE-2026-137940 -r requirements-runtime.txt
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy

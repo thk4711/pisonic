@@ -14,9 +14,29 @@ release requirement.
 - A clean audit means no known issue in the consulted database, not a guarantee
   of vulnerability-free software. Do not dismiss all alerts as unused code.
 - Any exception requires a specific reachability assessment, a documented
-  mitigation, owner and review date. Python audits contain no ignore list. Native
-  backport accounting records only evidenced fixes; see
+  mitigation, owner and review date. Temporary Python audit exceptions are
+  listed under [Temporary exceptions](#temporary-exceptions) and kept in sync
+  between `.github/workflows/ci.yml` and `scripts/audit_target_python.py`.
+  Native backport accounting records only evidenced fixes; see
   [native dependency security](native-dependency-security.md).
+
+## Temporary exceptions
+
+- **`CVE-2026-137940` (`GHSA-rr9w-vmjp-9cg9`) — `pillow==13.0.0`**
+  - **Upstream status:** No patched Pillow release available on PyPI as of
+    2026-12-26 (`13.0.0` is latest).
+  - **Reachability:** Affects `PIL.ImageMath` integer division and modulo
+    (`DIV_I`/`MOD_I`) on signed 32-bit mode-`I` images (e.g. crafted TIFFs),
+    where `INT32_MIN / -1` or `INT32_MIN % -1` triggers `SIGFPE`. PiSonic does
+    not import or call `PIL.ImageMath`, and external logo/artwork ingestion
+    restricts decoding to PNG and JPEG (`radio_web/logo_store.py`,
+    `lib/online_artwork.py`).
+  - **Mitigation:** Regression test in `tests/test_dependency_security.py`
+    verifies `ImageMath` remains unused across first-party Python code and that
+    CI and target audit ignore lists stay in sync. Remove this exception and
+    upgrade Pillow as soon as an upstream fix is released.
+  - **Owner:** `thk4711`
+  - **Review date:** `2027-01-26`
 
 ## Python sources and locks
 

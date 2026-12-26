@@ -1,6 +1,8 @@
 """Appliance version/pin policy and actual-target inventory regression checks."""
 
+import ast
 import os
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -25,6 +27,51 @@ def test_application_and_ci_use_appliance_python():
     steps = workflow["jobs"]["checks"]["steps"]
     assert any(step.get("with", {}).get("python-version") == "3.14" for step in steps)
     assert any("pip_audit" in step.get("run", "") for step in steps)
+
+
+def test_pip_audit_exceptions_are_synchronized_and_documented():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    audit_runs = [
+        step["run"]
+        for step in workflow["jobs"]["checks"]["steps"]
+        if "pip_audit" in step.get("run", "")
+    ]
+    assert len(audit_runs) == 2
+    expected = list(audit.IGNORED_VULNS)
+    for command in audit_runs:
+        tokens = shlex.split(command)
+        ignored = [
+            tokens[idx + 1]
+            for idx, token in enumerate(tokens)
+            if token == "--ignore-vuln" and idx + 1 < len(tokens)
+        ]
+        assert ignored == expected
+    policy_doc = (ROOT / "doc/dependency-security.md").read_text()
+    for vuln in audit.IGNORED_VULNS:
+        assert vuln in policy_doc
+
+
+def test_pillow_imagemath_cve_exception_precondition():
+    if "CVE-2026-137940" not in audit.IGNORED_VULNS:
+        return
+    sources = [ROOT / "radio.py"]
+    for directory in ("lib", "radio_web", "scripts"):
+        sources.extend((ROOT / directory).rglob("*.py"))
+    for path in sources:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                assert all(
+                    alias.name != "PIL.ImageMath" and not alias.name.endswith(".ImageMath")
+                    for alias in node.names
+                ), f"ImageMath imported in {path}"
+            elif isinstance(node, ast.ImportFrom):
+                assert node.module != "PIL.ImageMath", f"ImageMath imported in {path}"
+                assert all(alias.name != "ImageMath" for alias in node.names), (
+                    f"ImageMath imported in {path}"
+                )
+            elif isinstance(node, ast.Attribute):
+                assert node.attr != "ImageMath", f"ImageMath referenced in {path}"
 
 
 def test_runtime_pins_match_target_security_policy():
@@ -214,6 +261,12 @@ def test_target_audit_propagates_security_failure_and_saves_inventory(tmp_path, 
     def run(command, **kwargs):
         assert "--strict" in command
         assert "--no-deps" in command
+        ignored = [
+            command[idx + 1]
+            for idx, token in enumerate(command)
+            if token == "--ignore-vuln" and idx + 1 < len(command)
+        ]
+        assert ignored == list(audit.IGNORED_VULNS)
         assert "pillow==13.0.0" in Path(command[-1]).read_text()
         return subprocess.CompletedProcess(command, 1)
 

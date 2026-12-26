@@ -24,6 +24,10 @@ REQUIRED = {
     "pyyaml": "6.0.3",
 }
 
+# Temporary, documented pip-audit exceptions (see doc/dependency-security.md).
+# Keep in sync with .github/workflows/ci.yml.
+IGNORED_VULNS: tuple[str, ...] = ("CVE-2026-137940",)
+
 
 def inventory(target: Path) -> dict[str, str]:
     site = target / "usr/lib/python3.14/site-packages"
@@ -64,6 +68,7 @@ def main() -> int:
     print(content, end="", flush=True)
     if args.output:
         args.output.write_text(content, encoding="utf-8")
+    ignore_args = [arg for vuln in IGNORED_VULNS for arg in ("--ignore-vuln", vuln)]
     with tempfile.TemporaryDirectory(prefix="pisonic-python-audit-") as directory:
         requirements = Path(directory) / "requirements.txt"
         requirements.write_text(content, encoding="utf-8")
@@ -75,6 +80,7 @@ def main() -> int:
                 "--strict",
                 "--disable-pip",
                 "--no-deps",
+                *ignore_args,
                 "-r",
                 str(requirements),
             ],
